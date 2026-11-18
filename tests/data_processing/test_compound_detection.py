@@ -7,11 +7,11 @@ import numpy as np
 from shapely.geometry import shape
 import xarray as xr
 
-from data_processing.compound_detection import (
+from data_processing.detection.compound_detection import (
     CompoundConfig, _statistics, detect_compound_events,
     load_compound_inputs, write_compound_result,
 )
-from data_processing.event_detection import DetectionConfig, _run_filter
+from data_processing.detection.event_detection import DetectionConfig, _run_filter
 
 
 def cube(days=12):

@@ -1,0 +1,25 @@
+[Unit]
+Description=Process already downloaded CMEMS data into frontend caches
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/ocean-workbench/data-sync/current
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+ExecStart=/opt/ocean-workbench/data-sync/current/.venv/bin/python -B -m data_processing.pipeline.runner --action process --data-root /opt/ocean-workbench/data/cmems --cache-root /opt/ocean-workbench/analysis-cache
+TimeoutStartSec=24h
+Nice=10
+CPUQuota=150%
+MemoryMax=5G
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/ocean-workbench/data /opt/ocean-workbench/analysis-cache
+StandardOutput=journal
+StandardError=journal

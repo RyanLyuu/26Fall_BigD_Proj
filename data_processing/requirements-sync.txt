@@ -1,0 +1,2 @@
+-r requirements.txt
+copernicusmarine==2.5.1

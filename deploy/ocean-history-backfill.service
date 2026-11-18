@@ -1,0 +1,32 @@
+[Unit]
+Description=Resume all historical CMEMS months back to 1993, with daily priority
+Wants=network-online.target
+After=network-online.target ocean-analysis-bootstrap.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/ocean-workbench/data-sync/current
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/home/ubuntu
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+EnvironmentFile=-/etc/ocean-workbench/cmems.env
+ExecStart=/opt/ocean-workbench/data-sync/current/.venv/bin/python -B -m data_processing.pipeline.runner --action history --data-root /opt/ocean-workbench/data/cmems --cache-root /opt/ocean-workbench/analysis-cache
+Restart=on-failure
+RestartSec=5min
+Nice=15
+CPUQuota=150%
+MemoryMax=5G
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/ocean-workbench/data /opt/ocean-workbench/analysis-cache
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

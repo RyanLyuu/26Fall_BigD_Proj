@@ -1,46 +1,68 @@
-import { Button, Segmented } from 'antd';
-import { DownloadOutlined, RobotOutlined, SettingOutlined, CheckCircleFilled } from '@ant-design/icons';
-import { useState } from 'react';
+import { Button, Modal } from 'antd';
+import { DownloadOutlined, RobotOutlined, CheckCircleFilled, ExclamationCircleOutlined } from '@ant-design/icons';
+import { useEffect, useState } from 'react';
 import { useAnalysisStore } from './store/useAnalysisStore';
-import ControlPanel from './components/ControlPanel';
 import OceanMap from './components/OceanMap';
 import EventSummary from './components/EventSummary';
 import AnalysisTabs from './components/AnalysisTabs';
 import AIAssistantDrawer from './components/AIAssistantDrawer';
+import EventList from './components/EventList';
+import type { OceanEvent } from './types';
+import SelectionBar from './components/SelectionBar';
 export default function App() {
-  const [conditionsOpen, setConditionsOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const s = useAnalysisStore();
+  const [showEvents,setShowEvents]=useState(()=>window.location.hash==='#events');
+  const [focusEvent,setFocusEvent]=useState<OceanEvent|null>(null);
+  useEffect(()=>{
+    const navigate=()=>{const list=window.location.hash==='#events';setShowEvents(list);if(list)setFocusEvent(null);};
+    window.addEventListener('hashchange',navigate);
+    return ()=>window.removeEventListener('hashchange',navigate);
+  },[]);
+  function openEvent(event:OceanEvent){
+    if(s.isRunning||s.retryFrame)return;
+    void s.selectEvent(event);
+    setFocusEvent(event);
+    window.location.hash='analysis';
+    window.scrollTo(0,0);
+  }
+  useEffect(()=>{
+    void useAnalysisStore.getState().refresh();
+    const timer=window.setInterval(()=>{if(document.visibilityState==='visible')void useAnalysisStore.getState().refresh();},30000);
+    const visible=()=>{if(document.visibilityState==='visible')void useAnalysisStore.getState().refresh();};
+    document.addEventListener('visibilitychange',visible);
+    return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+  },[]);
+  function exportResult(){
+    const blob=new Blob([JSON.stringify({revision:s.index?.revision,source:s.sourceMode,date:s.date,depth:s.depth,event:s.eventData??s.currentEvent,timeline:s.timeline,profile:s.profiles,limitations:s.index?.limitations},null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=`ocean-analysis-${s.date}.json`;anchor.click();URL.revokeObjectURL(url);
+  }
 
   return <div className="app-shell">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">◒</div><h1>海洋复合极端事件智能分析系统</h1></div>
-      <nav className="top-nav"><a className="active">数据分析</a><a>事件列表</a><a>数据说明</a></nav>
+      <nav className="top-nav" aria-label="主导航">
+        <a href="#analysis" className={!showEvents?'active':undefined} aria-current={!showEvents?'page':undefined}>数据分析</a>
+        <a href="#events" className={showEvents?'active':undefined} aria-current={showEvents?'page':undefined}>事件列表</a>
+        <button type="button" onClick={()=>Modal.info({title:'数据与算法说明',width:620,content:<div>{(s.index?.limitations??['尚未连接服务器分析缓存']).map(text=><p key={text}>{text}</p>)}<p>温度单位 °C；溶解氧 mmol/m³；pH 无量纲。数据为 CMEMS 模式产品，不是实时观测。前端每 30 秒检查缓存版本。</p></div>})}>数据说明</button>
+      </nav>
       <div className="top-actions">
-        <span className="data-status">{s.isRunning ? <><span className="loading-dot"/> 正在分析</> : <><CheckCircleFilled/> 数据服务正常</>}</span>
+        <span className={`data-status${s.error?' has-error':''}`} title={s.error??undefined}>{s.isRunning||s.sourceMode==='connecting' ? <><span className="loading-dot"/> {s.isRunning?'读取结果中':'连接数据中'}</> : s.error ? <><ExclamationCircleOutlined/> {s.gridFrame.time?'保留上次缓存':'数据连接失败'}</> : <><CheckCircleFilled/> {s.sourceMode==='demo'?'演示模式':'服务器结果缓存'}</>}</span>
         <Button type="text" icon={<RobotOutlined/>} onClick={() => setAiOpen(true)}>AI 研究助手</Button>
-        <Button icon={<DownloadOutlined/>}>导出</Button>
+        <Button icon={<DownloadOutlined/>} disabled={!s.currentEvent||s.detailLoading||s.isRunning} onClick={exportResult}>导出</Button>
       </div>
     </header>
     <main className="page">
-      <section className="page-toolbar">
-        <div><h2>海洋复合极端事件分析</h2><p>东海陆架 · 2024 年 8 月 · {s.dataProduct} · 演示数据</p></div>
-        <div className="toolbar-actions">
-          <Segmented options={['日', '月', '年']} defaultValue="日"/>
-          <Segmented options={['绝对值', '异常值']} defaultValue="绝对值"/>
-          <Button type="primary" icon={<SettingOutlined/>} onClick={() => setConditionsOpen(true)}>设置分析条件</Button>
-        </div>
-      </section>
-      <section className="analysis-grid">
-        <div className="map-column"><OceanMap/></div>
+      <SelectionBar/>
+      {showEvents ? <EventList onOpen={openEvent}/> : <section className="analysis-grid">
+        <div className="map-column"><OceanMap initialCenter={focusEvent?.eventId===s.currentEvent?.eventId?focusEvent?.coordinates:undefined}/></div>
         <aside className="analysis-rail" aria-label="事件摘要与可视化">
           <EventSummary/>
           <AnalysisTabs/>
         </aside>
-      </section>
+      </section>}
     </main>
-    <footer><span>海洋复合极端事件智能分析系统</span><span>结果均为本地演示数据 · v0.2.0</span></footer>
-    <ControlPanel open={conditionsOpen} onClose={() => setConditionsOpen(false)}/>
+    <footer><span>海洋复合极端事件智能分析系统</span><span>{s.sourceMode==='demo'?'合成演示数据':`缓存发布时间 ${s.index?.generatedAt?new Date(s.index.generatedAt).toLocaleString():'尚未发布'}`} · v0.3.0</span></footer>
     <AIAssistantDrawer open={aiOpen} onClose={() => setAiOpen(false)}/>
   </div>;
 }

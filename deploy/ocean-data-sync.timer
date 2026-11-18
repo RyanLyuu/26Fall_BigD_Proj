@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily CMEMS data update at 20:30 UTC (04:30 Asia/Shanghai)
+
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=ocean-data-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,16 @@
+{
+  "cache_root": "data/analysis-cache",
+  "history_start": "1993-01-01",
+  "history_batch_tiles": 36,
+  "recent_max_slices": 45,
+  "history_window_months": 12,
+  "historical_min_samples_per_month": 30,
+  "recent_min_samples_per_month": 10,
+  "historical_baseline": ["1993-01-01", "2022-12-31"],
+  "minimum_object_cells": 4,
+  "morphology_radius": 3,
+  "minimum_horizontal_cells": 100,
+  "horizontal_area_quantile": 0.25,
+  "cache_reserve_gb": 8,
+  "retain_generations": 3
+}

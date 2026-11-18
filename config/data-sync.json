@@ -1,0 +1,27 @@
+{
+  "data_root": "data/cmems",
+  "bbox": [-180, 180, -80, 90],
+  "tile_size": [60, 30],
+  "target_depths": [1, 5, 10, 20, 30, 40, 50],
+  "download_depth_range": [0, 75],
+  "resolution": 0.25,
+  "recent_days": 30,
+  "forecast_days": 10,
+  "refresh_days": 7,
+  "historical_months": 2,
+  "min_free_gb": 5,
+  "retries": 3,
+  "retry_seconds": 5,
+  "download_workers": 2,
+  "sources": {
+    "historical": [
+      {"name": "GLORYS12", "dataset_id": "cmems_mod_glo_phy_my_0.083deg_P1M-m", "variables": ["thetao"]},
+      {"name": "BGC_MY", "dataset_id": "cmems_mod_glo_bgc_my_0.25deg_P1M-m", "variables": ["o2", "ph"]}
+    ],
+    "recent": [
+      {"name": "PHY_ANFC", "dataset_id": "cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m", "variables": ["thetao"]},
+      {"name": "BGC_ANFC_O2", "dataset_id": "cmems_mod_glo_bgc-bio_anfc_0.25deg_P1D-m", "variables": ["o2"]},
+      {"name": "BGC_ANFC_PH", "dataset_id": "cmems_mod_glo_bgc-car_anfc_0.25deg_P1D-m", "variables": ["ph"]}
+    ]
+  }
+}

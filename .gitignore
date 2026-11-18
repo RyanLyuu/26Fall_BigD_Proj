@@ -5,3 +5,9 @@ dist/
 __pycache__/
 *.py[cod]
 .venv/
+data/cmems*/
+data/analysis-cache/
+config/data-sync.local.json
+.env
+.env.*
+!.env.example

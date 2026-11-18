@@ -3,12 +3,14 @@ import maplibregl from 'maplibre-gl';
 import type { FeatureCollection, LineString } from 'geojson';
 import { AimOutlined, GlobalOutlined, MinusOutlined, PlusOutlined, SelectOutlined } from '@ant-design/icons';
 import { useAnalysisStore } from '../store/useAnalysisStore';
-import eventData from '../mock/events.json';
-import type { OceanEvent } from '../types';
 import { eventLayers } from '../lib/eventLayers';
-import { eventBoundary, gridGeoJSON } from '../lib/oceanGrid';
+import { gridGeoJSON } from '../lib/oceanGrid';
+import { createGridWorkerClient, type GridWorkerClient } from '../lib/gridWorkerClient';
+import type { HitResponse } from '../lib/gridWorkerProtocol';
+import { createGlobeLighting } from '../lib/globeLighting';
+import type { OceanGridCell } from '../types';
 
-const events = eventData as OceanEvent[];
+const emptyGeoJSON: FeatureCollection = {type:'FeatureCollection',features:[]};
 const homeCenter: [number, number] = [95, 20];
 type InteractionMode = 'rotate' | 'select';
 
@@ -32,26 +34,33 @@ function globeZoom(container: HTMLDivElement) {
   return Math.max(0, Math.log2(Math.min(container.clientWidth, container.clientHeight) / 140));
 }
 
-function syncEvents(map: maplibregl.Map) {
+function syncEvents(map: maplibregl.Map, mode: InteractionMode) {
   if (!map.getLayer('event-cells')) return;
-  const { activeLayer, currentEvent, gridFrame } = useAnalysisStore.getState();
-  const filter: maplibregl.FilterSpecification = activeLayer === '全部事件'
-    ? ['has', 'combination'] : ['==', ['get', 'combination'], activeLayer];
+  const { selectedLayers } = useAnalysisStore.getState();
+  const filter: maplibregl.FilterSpecification = ['in', ['get', 'combination'], ['literal', selectedLayers]];
   map.setFilter('event-cells', filter);
-  const visibleFrame = activeLayer === '全部事件' ? gridFrame : {
-    ...gridFrame, cells: gridFrame.cells.filter(cell => cell.combination === activeLayer),
-  };
-  (map.getSource('selection') as maplibregl.GeoJSONSource).setData(eventBoundary(visibleFrame, currentEvent.eventId));
+  for (const layer of ['event-hover-aura', 'event-hover-outline', 'event-selected-aura', 'event-selected-halo', 'event-outline']) {
+    map.setLayoutProperty(layer, 'visibility', mode === 'select' ? 'visible' : 'none');
+  }
+  if(mode==='rotate')(map.getSource('selection') as maplibregl.GeoJSONSource).setData(emptyGeoJSON);
 }
 
-export default function OceanMap() {
+export default function OceanMap({initialCenter}:{initialCenter?:[number,number]}) {
+  const startCenter=useRef(initialCenter).current;
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const [mode, setMode] = useState<InteractionMode>('rotate');
-  const modeRef = useRef<InteractionMode>('rotate');
+  const [mode, setMode] = useState<InteractionMode>(startCenter?'select':'rotate');
+  const modeRef = useRef<InteractionMode>(mode);
+  const workerRef = useRef<GridWorkerClient | null>(null);
+  const syncSelectionRef = useRef<() => void>(() => {});
+  const [workerError,setWorkerError]=useState(false);
+  const clearHoverRef = useRef<() => void>(() => {});
   const [mapError, setMapError] = useState(false);
   const [focusHint, setFocusHint] = useState(false);
   const s = useAnalysisStore();
+  const showDepthFraction = s.gridFrame.colorMetric !== 'standardizedThresholdExcess'
+    && s.gridFrame.fractionMeaning !== 'horizontalCoverage'
+    && s.gridFrame.cells.some(cell => cell.valid && cell.affectedFraction !== null);
 
   useEffect(() => {
     const container = ref.current;
@@ -63,44 +72,59 @@ export default function OceanMap() {
         style: {
           version: 8,
           projection: { type: 'globe' },
+          light: { anchor: 'viewport', position: [1.5, 0, 0] },
           sky: {
-            'sky-color': '#ffffff', 'horizon-color': '#b9d7f4',
-            'sky-horizon-blend': 0.08, 'atmosphere-blend': 0.75,
+            'sky-color': '#ffffff', 'horizon-color': '#d9e9fc',
+            'sky-horizon-blend': 0.12, 'atmosphere-blend': 1,
           },
           sources: {
             land: { type: 'geojson', data: `${import.meta.env.BASE_URL}maps/land.geojson`, attribution: 'Natural Earth' },
             'land-detail': { type: 'geojson', data: `${import.meta.env.BASE_URL}maps/land-detail.geojson`, attribution: 'Natural Earth', tolerance: 0.1, maxzoom: 9 },
             relief: {
               type: 'raster', tileSize: 256, minzoom: 0, maxzoom: 3,
-              tiles: [`${new URL(`${import.meta.env.BASE_URL}maps/relief/`, window.location.href)}{z}/{y}/{x}.jpg`],
+              tiles: [`${new URL(`${import.meta.env.BASE_URL}maps/land-relief/`, window.location.href)}{z}/{y}/{x}.png`],
               attribution: 'Earth topography',
             },
             grid: { type: 'geojson', data: graticule() },
-            cells: { type: 'geojson', data: gridGeoJSON(useAnalysisStore.getState().gridFrame) },
-            selection: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+            cells: { type: 'geojson', data: emptyGeoJSON, maxzoom: 7, buffer: 0, tolerance: 0 },
+            selection: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, maxzoom: 7, buffer: 32 },
+            hover: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, maxzoom: 7, buffer: 32 },
           },
           layers: [
-            { id: 'ocean', type: 'background', paint: { 'background-color': ['interpolate', ['linear'], ['zoom'], 2.8, '#d7dadd', 3.5, '#ffffff'] } },
-            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': ['interpolate', ['linear'], ['zoom'], 3, '#454a4f', 5, '#bec2c6'] } },
-            { id: 'terrain-relief', type: 'raster', source: 'relief', paint: {
-              'raster-opacity': ['interpolate', ['linear'], ['zoom'], 2.8, 1, 3.4, 0],
-              'raster-fade-duration': 0,
-            } },
+            { id: 'ocean', type: 'background', paint: { 'background-color': '#eef0f2' } },
+            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': '#303439' } },
             { id: 'graticule', type: 'line', source: 'grid', paint: {
               'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.04,
             } },
             { id: 'event-cells', type: 'fill', source: 'cells', paint: {
               'fill-color': ['get', 'color'], 'fill-opacity': 1, 'fill-antialias': false,
             } },
+            { id: 'event-hover-aura', type: 'line', source: 'hover', paint: {
+              'line-color': '#66c9ff', 'line-width': 9, 'line-blur': 5, 'line-opacity': 0.55,
+            } },
+            { id: 'event-hover-outline', type: 'line', source: 'hover', paint: {
+              'line-color': '#8ddaff', 'line-width': 1.4, 'line-opacity': 0.9,
+            } },
+            { id: 'event-selected-aura', type: 'line', source: 'selection', paint: {
+              'line-color': '#417aff', 'line-width': 12, 'line-blur': 6, 'line-opacity': 0.5,
+            } },
+            { id: 'event-selected-halo', type: 'line', source: 'selection', paint: {
+              'line-color': '#c9e3ff', 'line-width': 4, 'line-blur': 1, 'line-opacity': 0.85,
+            } },
             { id: 'event-outline', type: 'line', source: 'selection', paint: {
-              'line-color': '#313747',
-              'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0, 4, 0.7, 7, 1.2],
-              'line-opacity': 0.5,
+              'line-color': '#2864df', 'line-width': 1.8, 'line-opacity': 0.95,
             } },
             // The detailed land mask sits above the measured cells: coastal
             // pixels stay square but never paint over islands or the mainland.
             { id: 'detail-land', type: 'fill', source: 'land-detail', minzoom: 3, paint: {
-              'fill-color': ['interpolate', ['linear'], ['zoom'], 3, '#62666a', 3.5, '#d1d2d2'],
+              'fill-color': '#303439',
+            } },
+            // Sea pixels in these tiles are transparent: relief can sit above
+            // the land mask without covering ocean events at any zoom level.
+            { id: 'terrain-relief', type: 'raster', source: 'relief', paint: {
+              'raster-opacity': 1,
+              'raster-resampling': 'linear',
+              'raster-fade-duration': 200,
             } },
             { id: 'detail-coastline', type: 'line', source: 'land-detail', minzoom: 3, paint: {
               'line-color': '#494d50', 'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.25, 6, 0.7],
@@ -108,8 +132,8 @@ export default function OceanMap() {
             } },
           ],
         },
-        center: homeCenter,
-        zoom: globeZoom(container),
+        center: startCenter ?? homeCenter,
+        zoom: startCenter ? 3.7 : globeZoom(container),
         minZoom: 0,
         maxZoom: 7,
         maxPitch: 0,
@@ -117,13 +141,24 @@ export default function OceanMap() {
         touchPitch: false,
         pitchWithRotate: false,
         renderWorldCopies: false,
-        attributionControl: { compact: true },
+        attributionControl: false,
       });
     } catch {
       setMapError(true);
       return;
     }
     mapRef.current = map;
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+    const lighting = createGlobeLighting();
+    map.once('style.load', () => {
+      try {
+        map.addLayer(lighting.layer);
+      } catch (error) {
+        // Keep the basemap and native atmosphere usable on unsupported GPUs.
+        if (map.getLayer(lighting.layer.id)) map.removeLayer(lighting.layer.id);
+        console.warn('Globe surface lighting unavailable', error);
+      }
+    });
     map.touchZoomRotate.disableRotation();
     if (modeRef.current === 'select') {
       map.dragPan.disable();
@@ -134,38 +169,70 @@ export default function OceanMap() {
     map.getCanvas().setAttribute('aria-label', modeRef.current === 'rotate'
       ? '海洋事件地球仪，可拖动旋转，使用加减按钮缩放'
       : '海洋事件地球仪，点击事件查看详情，使用加减按钮缩放');
-    map.on('load', () => syncEvents(map));
-    map.on('click', event => {
-      if (modeRef.current !== 'select') return;
-      const { x, y } = event.point;
-      const precise = map.queryRenderedFeatures(event.point, { layers: ['event-cells'] });
-      const features = precise.length ? precise : map.queryRenderedFeatures([[x - 9, y - 9], [x + 9, y + 9]], {
-        layers: ['event-cells'],
-      });
-      const candidates = events.filter(item => features.some(feature =>
-        String(feature.properties.eventKeys).includes(`|${item.eventId}|`)));
-      if (!candidates.length) return;
-      // Nearby events overlap at globe scale; first reveal their actual footprints.
-      if (map.getZoom() < 3.5) {
-        map.flyTo({ center: [features[0].properties.longitude, features[0].properties.latitude], zoom: 3.7, duration: 900 });
-        setFocusHint(true);
-        return;
-      }
-      const selected = candidates.sort((a, b) => {
-        const pa = map.project(a.coordinates);
-        const pb = map.project(b.coordinates);
-        return Math.hypot(pa.x - x, pa.y - y) - Math.hypot(pb.x - x, pb.y - y);
+    let preparedData:FeatureCollection=emptyGeoJSON;
+    map.on('load', () => {
+      (map.getSource('cells') as maplibregl.GeoJSONSource).setData(preparedData);
+      syncEvents(map, modeRef.current);
+      syncSelectionRef.current();
+      lighting.revealSurface();
+    });
+    // Hover and click resolve overlapping event memberships in the same order.
+    const eventForCell = (cell: OceanGridCell, point: {x: number; y: number}) => {
+      return useAnalysisStore.getState().events.filter(item => cell.eventIds.includes(item.eventId)).sort((a, b) => {
+        const aExact = a.variables.join('_') === cell.combination;
+        const bExact = b.variables.join('_') === cell.combination;
+        if (aExact !== bExact) return aExact ? -1 : 1;
+        const pa = map.project(a.coordinates), pb = map.project(b.coordinates);
+        return Math.hypot(pa.x - point.x, pa.y - point.y) - Math.hypot(pb.x - point.x, pb.y - point.y);
       })[0];
-      useAnalysisStore.getState().set({ currentEvent: selected, eventType: selected.type });
+    };
+    let hoveredId: string | null = null;
+    const showHover = (eventId: string | null) => {
+      if (eventId === hoveredId) return;
+      const source = map.getSource('hover') as maplibregl.GeoJSONSource | undefined;
+      if (!source) return;
+      hoveredId = eventId;
+      workerRef.current?.clearBoundary('hover');
+      source.setData(emptyGeoJSON);
+      if(eventId)workerRef.current?.boundary(eventId,'hover');
+    };
+    const onClick = (message:HitResponse) => {
+      const cell=message.cell;
+      if(!cell||modeRef.current!=='select'||map.isMoving())return;
+      const selected=eventForCell(cell,map.project([message.longitude,message.latitude]));
+      if(!selected)return;
+      if(map.getZoom()<3.5) {
+        map.flyTo({center:[cell.longitude,cell.latitude],zoom:3.7,duration:900});
+        setFocusHint(true);return;
+      }
+      clearHover();
+      void useAnalysisStore.getState().selectEvent(selected);
       setFocusHint(false);
+    };
+    map.on('click',event=>{
+      if(modeRef.current!=='select')return;
+      const {x,y}=event.point;
+      const points:[number,number][]=[[-6,0],[6,0],[0,-6],[0,6]].map(([dx,dy])=>{
+        const point=map.unproject([x+dx,y+dy]);return [point.lng,point.lat];
+      });
+      workerRef.current?.click(event.lngLat.lng,event.lngLat.lat,useAnalysisStore.getState().selectedLayers,points);
     });
     const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, className: 'grid-popup' });
-    map.on('mousemove', event => {
-      if (modeRef.current !== 'select') { popup.remove(); return; }
-      const hits = map.queryRenderedFeatures(event.point, { layers: ['event-cells'] });
-      map.getCanvas().style.cursor = hits.length ? 'pointer' : 'crosshair';
-      if (!hits.length) { popup.remove(); return; }
-      const cell = hits[0].properties;
+    const hideHover = () => {
+      popup.remove();showHover(null);
+      map.getCanvas().style.cursor=modeRef.current==='select'?'crosshair':'grab';
+    };
+    const clearHover = () => {workerRef.current?.clearHover();hideHover();};
+    clearHoverRef.current=clearHover;
+    const onHover = (message:HitResponse|null) => {
+      const hit=message?.cell;
+      if(!hit||!message||modeRef.current!=='select'||map.isMoving()){hideHover();return;}
+      const state=useAnalysisStore.getState();
+      const event={point:map.project([message.longitude,message.latitude]),lngLat:new maplibregl.LngLat(message.longitude,message.latitude)};
+      map.getCanvas().style.cursor='pointer';
+      const hovered = eventForCell(hit, event.point);
+      showHover(hovered && hovered.eventId !== state.currentEvent?.eventId ? hovered.eventId : null);
+      const cell = gridGeoJSON({...state.gridFrame,cells:[hit]}).features[0].properties!;
       const text = document.createElement('div');
       const title = document.createElement('strong');
       title.textContent = String(cell.label);
@@ -173,15 +240,60 @@ export default function OceanMap() {
       const longitude = Number(cell.longitude);
       const latitude = Number(cell.latitude);
       coordinates.textContent = `${Math.abs(longitude).toFixed(3)}°${longitude < 0 ? 'W' : 'E'} · ${Math.abs(latitude).toFixed(3)}°${latitude < 0 ? 'S' : 'N'}`;
-      const fraction = document.createElement('span');
-      fraction.textContent = cell.fraction === null || cell.fraction === undefined
-        ? '受影响水层占比待接入' : `${useAnalysisStore.getState().gridFrame.source === 'demo' ? '演示占比' : '受影响水层'} ${(Number(cell.fraction) * 100).toFixed(0)}%`;
-      text.append(title, coordinates, fraction);
+      text.append(title, coordinates);
+      if (useAnalysisStore.getState().gridFrame.colorMetric === 'standardizedThresholdExcess') {
+        const score = document.createElement('span');
+        score.textContent = cell.intensity === null || cell.intensity === undefined
+          ? '标准化强度不可用（参考波动不足）'
+          : `标准化超阈强度 ${Number(cell.intensity).toFixed(2)}`;
+        text.append(score);
+        for (const [key,label,unit,threshold] of [
+          ['temperature','温度','°C','temperatureThreshold'],
+          ['oxygen','溶解氧','mmol/m³','oxygenThreshold'],
+          ['ph','pH','','phThreshold'],
+        ]) {
+          const line=document.createElement('span');
+          line.textContent=`${label} ${Number(cell[key]).toFixed(key==='ph'?3:2)} ${unit} · 阈值 ${Number(cell[threshold]).toFixed(key==='ph'?3:2)}`;
+          text.append(line);
+        }
+      } else {
+        const fraction = document.createElement('span');
+        fraction.textContent = cell.fraction === null || cell.fraction === undefined
+          ? '占比不可用' : `${useAnalysisStore.getState().gridFrame.source === 'demo' ? '演示占比' : '显示网格异常覆盖'} ${(Number(cell.fraction) * 100).toFixed(0)}%`;
+        text.append(fraction);
+      }
       popup.setLngLat(event.lngLat).setDOMContent(text).addTo(map);
+    };
+    syncSelectionRef.current=()=>{
+      workerRef.current?.clearBoundary('selection');
+      (map.getSource('selection') as maplibregl.GeoJSONSource|undefined)?.setData(emptyGeoJSON);
+      const current=useAnalysisStore.getState().currentEvent;
+      if(modeRef.current==='select'&&current)workerRef.current?.boundary(current.eventId,'selection');
+    };
+    try {
+      const worker=new Worker(new URL('../workers/oceanGrid.worker.ts',import.meta.url),{type:'module'});
+      workerRef.current=createGridWorkerClient(worker,{
+        onFrame:message=>{
+          preparedData=message.geojson;
+          (map.getSource('cells') as maplibregl.GeoJSONSource|undefined)?.setData(preparedData);
+          syncEvents(map,modeRef.current);syncSelectionRef.current();setWorkerError(false);
+        },
+        onHover,onClick,
+        onBoundary:message=>{
+          if(modeRef.current!=='select')return;
+          (map.getSource(message.channel==='hover'?'hover':'selection') as maplibregl.GeoJSONSource|undefined)?.setData(message.geojson);
+        },
+        onError:error=>{hideHover();setWorkerError(true);console.warn('地图数据计算失败',error);},
+      });
+      workerRef.current.setMode(modeRef.current);
+      workerRef.current.prepare(useAnalysisStore.getState().gridFrame);
+    }catch(error){setWorkerError(true);console.warn('地图计算线程无法启动',error);}
+    map.on('mousemove',event=>{
+      if(modeRef.current!=='select'||map.isMoving()){clearHover();return;}
+      workerRef.current?.hover(event.lngLat.lng,event.lngLat.lat,useAnalysisStore.getState().selectedLayers);
     });
-    const removePopup = () => popup.remove();
-    map.getCanvas().addEventListener('mouseleave', removePopup);
-    map.on('movestart', removePopup);
+    map.getCanvas().addEventListener('mouseleave', clearHover);
+    map.on('movestart', clearHover);
     let overviewZoom = globeZoom(container);
     const observer = new ResizeObserver(() => {
       const isOverview = Math.abs(map.getZoom() - overviewZoom) < 0.05;
@@ -192,7 +304,9 @@ export default function OceanMap() {
     observer.observe(container);
     return () => {
       observer.disconnect();
-      map.getCanvas().removeEventListener('mouseleave', removePopup);
+      map.getCanvas().removeEventListener('mouseleave', clearHover);
+      clearHoverRef.current = () => {};
+      syncSelectionRef.current=()=>{};workerRef.current?.dispose();workerRef.current=null;
       popup.remove();
       mapRef.current = null;
       map.remove();
@@ -200,25 +314,28 @@ export default function OceanMap() {
   }, []);
 
   useEffect(() => {
-    if (mapRef.current) syncEvents(mapRef.current);
-  }, [s.currentEvent, s.activeLayer]);
+    clearHoverRef.current();
+    if (mapRef.current) syncEvents(mapRef.current, modeRef.current);
+    syncSelectionRef.current();
+  }, [s.currentEvent, s.selectedLayers]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const source = map.getSource('cells') as maplibregl.GeoJSONSource | undefined;
-    source?.setData(gridGeoJSON(s.gridFrame));
-    if (source) syncEvents(map);
+    clearHoverRef.current();
+    workerRef.current?.prepare(s.gridFrame);
   }, [s.gridFrame]);
 
   function toggleMode() {
     const next = mode === 'rotate' ? 'select' : 'rotate';
     modeRef.current = next;
+    workerRef.current?.setMode(next);
+    clearHoverRef.current();
     setMode(next);
     setFocusHint(false);
     const map = mapRef.current;
     if (!map) return;
     map.stop();
+    syncEvents(map, next);
+    syncSelectionRef.current();
     if (next === 'rotate') {
       map.dragPan.enable();
       map.keyboard.enable();
@@ -236,7 +353,11 @@ export default function OceanMap() {
   function resetView() {
     if (!ref.current) return;
     setFocusHint(false);
-    mapRef.current?.flyTo({ center: homeCenter, zoom: globeZoom(ref.current), bearing: 0, pitch: 0, duration: 900 });
+    const map = mapRef.current;
+    if (!map) return;
+    map.stop();
+    map.resize();
+    map.flyTo({ center: homeCenter, zoom: globeZoom(ref.current), bearing: 0, pitch: 0, duration: 1100 });
   }
 
   return <section className={`map-wrap panel mode-${mode}`} aria-label="事件空间分布">
@@ -249,39 +370,45 @@ export default function OceanMap() {
         <span className="switch-track" aria-hidden="true"><span/></span>
       </button>
     </div>
-    <div ref={ref} className="map-canvas"/>
-    {mapError && <div className="map-error" role="alert">地球仪暂时无法显示，请使用支持 WebGL 的浏览器。</div>}
-    <div className="map-instructions" aria-live="polite">
-      {mode === 'rotate' ? '拖动旋转地球 · 滚轮缩放' : focusHint ? '已展开事件格点 · 点击查看详情' : '点击格点查看详情 · 滚轮缩放'}
-    </div>
-    <div className="zoom">
-      <button title="回到地球全景" aria-label="回到地球全景" onClick={resetView}><AimOutlined/></button>
-      <button title="放大" aria-label="放大" onClick={() => mapRef.current?.zoomIn()}><PlusOutlined/></button>
-      <button title="缩小" aria-label="缩小" onClick={() => mapRef.current?.zoomOut()}><MinusOutlined/></button>
-    </div>
-    <div className="map-legend" aria-label="事件图层筛选">
-      <div className="legend-heading">
-        <span>{s.gridFrame.depthRange[0]}–{s.gridFrame.depthRange[1]} m 受影响水层占比</span>
-        <span className="legend-note">{s.gridFrame.source === 'demo' ? '合成演示 · 非观测数据' : s.gridFrame.time}</span>
-        <button className={s.activeLayer === '全部事件' ? 'active' : ''}
-          aria-pressed={s.activeLayer === '全部事件'} onClick={() => s.set({ activeLayer: '全部事件' })}>全部</button>
+    <div className="map-body">
+      <div className="map-stage">
+        <div ref={ref} className="map-canvas"/>
+        {workerError && !mapError && <div className="map-error" role="alert">地图数据计算失败，请刷新页面重试。</div>}
+        {mapError && <div className="map-error" role="alert">地球仪暂时无法显示，请使用支持 WebGL 的浏览器。</div>}
+        <div className="map-instructions" aria-live="polite">
+          {mode === 'rotate' ? '拖动旋转地球 · 滚轮缩放' : focusHint ? '已展开事件格点 · 点击查看详情' : '点击格点查看详情 · 滚轮缩放'}
+        </div>
+        <div className="zoom" role="group" aria-label="地球视角控制">
+          <button title="回到地球全景" aria-label="回到地球全景" onClick={resetView}><AimOutlined/></button>
+          <button title="放大" aria-label="放大" onClick={() => mapRef.current?.zoomIn()}><PlusOutlined/></button>
+          <button title="缩小" aria-label="缩小" onClick={() => mapRef.current?.zoomOut()}><MinusOutlined/></button>
+        </div>
       </div>
-      <div className="legend-categories">
-        {eventLayers.map(layer => <button key={layer.key}
-          className={s.activeLayer === layer.key ? 'active' : ''} aria-pressed={s.activeLayer === layer.key}
-          aria-label={layer.label} onClick={() => s.set({ activeLayer: layer.key })}>
-          <span className="legend-ramp" aria-hidden="true">
-            <span className="legend-swatches" style={{ background: `linear-gradient(to right, ${layer.colors.join(',')})` }}/>
-            <span className="legend-ticks"><span>25</span><span>75%</span></span>
-          </span>
-          <span className="legend-label">{layer.label}</span>
-        </button>)}
+      <div className="map-legend" aria-label="事件图层筛选">
+        <div className="legend-heading">
+          <span title={s.gridFrame.colorMetric==='standardizedThresholdExcess'?'颜色区分事件类型，深浅表示对应要素的标准化超阈强度，灰色表示强度不可用。':undefined}>{showDepthFraction ? `${s.gridFrame.depthRange[0]}–${s.gridFrame.depthRange[1]} m 受影响水层占比` : `${s.depth} m · 事件类型`}</span>
+          <span className="legend-note">{s.gridFrame.source === 'demo' ? '合成演示 · 非观测数据' : s.gridFrame.time}</span>
+          <button className={s.selectedLayers.length === eventLayers.length ? 'active' : ''}
+            aria-pressed={s.selectedLayers.length === eventLayers.length} onClick={() => s.setEventFactors(s.selectedLayers.length === eventLayers.length ? [] : ['all'])}>全选</button>
+        </div>
+        <div className="legend-categories">
+          {eventLayers.map(layer => <button key={layer.key}
+            className={s.selectedLayers.length < eventLayers.length && s.selectedLayers.includes(layer.key) ? 'active' : ''} aria-pressed={s.selectedLayers.includes(layer.key)}
+            disabled={s.selectedLayers.length === eventLayers.length}
+            aria-label={layer.label} onClick={() => s.setSelectedLayers(s.selectedLayers.includes(layer.key) ? [] : [layer.key])}>
+            <span className="legend-ramp" aria-hidden="true">
+              <span className="legend-swatches" style={{ background: `linear-gradient(to right, ${layer.colors.join(',')})` }}/>
+              {showDepthFraction && <span className="legend-ticks"><span>25</span><span>75%</span></span>}
+            </span>
+            <span className="legend-label">{layer.label}</span>
+          </button>)}
+        </div>
       </div>
     </div>
     <div className="map-status">
       <span>当前日期 <b>{s.gridFrame.time ?? s.date}</b></span>
       <span>当前深度 <b>{s.depth} m</b></span>
-      <span>空间格点 <b>{s.gridFrame.resolutionDegrees}° × {s.gridFrame.resolutionDegrees}°</b></span>
+      <span>空间格点 <b>{s.gridFrame.resolutionDegrees}°</b></span>
     </div>
   </section>;
 }

@@ -9,11 +9,11 @@ import numpy as np
 from shapely.geometry import shape
 import xarray as xr
 
-from data_processing.compound_detection import CompoundConfig, detect_compound_events, write_compound_result
-from data_processing.event_detection import DetectionConfig, detect_events, detect_variable
-from data_processing.evolution import detect_evolution, join_historical_recent
-from data_processing.ocetrac_tracking import TrackingConfig
-from data_processing.tests.test_compound_detection import abnormal, cube, single
+from data_processing.detection.compound_detection import CompoundConfig, detect_compound_events, write_compound_result
+from data_processing.detection.event_detection import DetectionConfig, detect_events, detect_variable
+from data_processing.tracking.evolution import detect_evolution, join_historical_recent
+from data_processing.tracking.ocetrac_tracking import TrackingConfig
+from test_compound_detection import abnormal, cube, single
 
 
 def dated_cube(dates, surface=False):
