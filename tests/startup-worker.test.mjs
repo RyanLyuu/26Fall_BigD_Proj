@@ -79,6 +79,12 @@ test('6: real worker preserves native coverage, dateline hits, measurements and 
   const boundary = await request({type:'boundary',jobId:1,requestId:4,eventId:'oxygen'});
   assert.equal(boundary.type,'boundary'); assert.equal(boundary.requestId,4); assert.equal(boundary.jobId,1);
   assert.deepEqual(boundary.geojson,reference.eventBoundary(input,'oxygen'));
+  const {port1,port2}=new MessageChannel();t.after(()=>port1.close());
+  worker.postMessage({type:'raster-port',port:port2},[port2]);
+  assert.deepEqual((await request({type:'prepare',jobId:2,frame:input})).geojson,empty);
+  const response=once(port1,'message');port1.postMessage({type:'native-fallback',job:2});
+  assert.deepEqual((await response)[0].geometry,reference.gridMapGeoJSON(input));
+
 });
 
 test('6: frame preparation keeps only the newest pending frame and ignores obsolete results', async t => {

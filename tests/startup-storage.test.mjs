@@ -75,6 +75,24 @@ test('4 integration: delayed disk restore cannot overwrite a completed network p
   } finally {gate.resolve(stale);}
 });
 
+test('a saved deep map cannot flash or prevent loading the published surface for that date',async t=>{
+  const {useAnalysisStore:store,snapshotCache}=await storeWithCache();
+  const stale=snapshot(), surface={...index.frames[0],depth:1,anomalyCells:0,tiles:[]};
+  stale.index={...index,frames:[...index.frames,surface]};
+  snapshotCache.load=async()=>stale;
+  const gate=deferred(),depths=[];
+  store.subscribe(s=>{if(s.gridFrame.time)depths.push(s.depth);});
+  fakeFetch(t,async url=>{
+    if(url.endsWith('/latest.json'))await gate.promise;
+    return json(url.includes('/generations/')?stale.index:route(url));
+  });
+  const task=store.getState().refresh();
+  await new Promise(resolve=>setImmediate(resolve));
+  gate.resolve();await task;
+  assert.deepEqual([...new Set(depths)],[1]);
+  assert.equal(store.getState().gridFrame.cells.length,0);
+});
+
 test('4 integration: user date selection wins over a pending snapshot restore',async t=>{
   const {useAnalysisStore:store,snapshotCache}=await storeWithCache();
   const disk=deferred(),network=deferred(),date='2026-10-03';

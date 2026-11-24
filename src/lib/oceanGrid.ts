@@ -38,7 +38,7 @@ function* gridPolygons(frame: OceanGridFrame) {
 
 function cellColor(frame: OceanGridFrame, cell: OceanGridCell) {
   return frame.colorMetric === 'standardizedThresholdExcess'
-    ? intensityColor(cell.combination, cell.measurements?.intensity ?? null)
+    ? intensityColor(cell.combination, cell.intensity ?? cell.measurements?.intensity ?? null)
     : colorFor(cell.combination, cell.affectedFraction);
 }
 
@@ -57,7 +57,7 @@ export function gridGeoJSON(frame: OceanGridFrame): FeatureCollection<Polygon> {
         longitude: cell.longitude,
         latitude: cell.latitude,
         fraction: cell.affectedFraction,
-        intensity: cell.measurements?.intensity ?? null,
+        intensity: cell.intensity ?? cell.measurements?.intensity ?? null,
         temperature: cell.measurements?.values[0],
         oxygen: cell.measurements?.values[1],
         ph: cell.measurements?.values[2],

@@ -291,5 +291,9 @@ footer { max-width: 1920px; margin: auto; padding: 0 32px 18px; color: #8a94a5; 
 .event-list :is(th,td) { text-align: left; border-bottom: 1px solid var(--line); padding: 10px 14px; }
 .event-list th { font-size: 12px; font-weight: 500; color: var(--muted); background: #f7f9fc; }
 .event-list td:last-child { text-align: right; }
-.event-list tr:hover td { background: #f8faff; }
+.event-list-row { cursor: pointer; }
+.event-list-row:is(:hover,:focus-within) td { background: #f8faff; }
 .event-list .ant-pagination { margin-top: 16px; justify-content: flex-end; }
+
+.summary-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.summary-heading .volume-entry { color: #526b82; font-size: 12px; }

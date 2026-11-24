@@ -1,17 +1,19 @@
-import { useMemo } from 'react';
+import {useShallow} from 'zustand/react/shallow';
+import { memo, useMemo } from 'react';
 import { Button, Segmented, Select } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useAnalysisStore } from '../store/useAnalysisStore';
+import { surfaceFrames } from '../lib/surfaceFrames';
 import { eventLayers } from '../lib/eventLayers';
 import type { OceanVariable } from '../types';
 
 type EventFactor = OceanVariable | 'all';
 
-export default function SelectionBar() {
-  const s = useAnalysisStore();
+export default memo(function SelectionBar() {
+  const s = useAnalysisStore(useShallow(({index,sourceMode,timeMode,date,selectedLayers,set,setEventFactors})=>({index,sourceMode,timeMode,date,selectedLayers,set,setEventFactors})));
   const demo = s.sourceMode === 'demo';
-  const frames = useMemo(() => s.index?.frames.filter(frame => frame.mode === s.timeMode) ?? [], [s.index, s.timeMode]);
-  const dates = useMemo(() => demo ? [s.date] : [...new Set(frames.filter(frame => frame.depth === s.depth).map(frame => frame.date))].sort(), [demo, frames, s.date, s.depth]);
+  const dates = useMemo(() => demo ? [s.date] : surfaceFrames(s.index?.frames??[],s.timeMode).map(f=>f.date), [demo,s.index,s.date,s.timeMode]);
+  const dateOptions=useMemo(()=>dates.map(date=>({label:s.timeMode==='historical'?date.slice(0,7):date,value:date})),[dates,s.timeMode]);
   const dateIndex = dates.indexOf(s.date);
   const allSelected = s.selectedLayers.length === eventLayers.length;
   const selectedFactors: EventFactor[] = allSelected ? ['all'] : [...new Set(s.selectedLayers.flatMap(layer => layer.split('_') as OceanVariable[]))];
@@ -24,9 +26,7 @@ export default function SelectionBar() {
   ];
 
   function changeMode(timeMode: 'recent' | 'historical') {
-    const available = s.index?.frames.filter(frame => frame.mode === timeMode) ?? [];
-    const depth = available.some(frame => frame.depth === s.depth) ? s.depth : available[0]?.depth ?? s.depth;
-    s.set({timeMode, date: '', depth});
+    s.set({timeMode, date: ''});
   }
 
   return <section className="selection-bar" aria-label="事件与时间选择">
@@ -76,7 +76,7 @@ export default function SelectionBar() {
             optionFilterProp="label"
             value={s.date || undefined}
             placeholder="暂无可选时间"
-            options={dates.map(date => ({label: s.timeMode === 'historical' ? date.slice(0, 7) : date, value: date}))}
+            options={dateOptions}
             disabled={!dates.length || demo}
             onChange={date => s.set({date})}
             notFoundContent="没有匹配的时间"
@@ -86,4 +86,4 @@ export default function SelectionBar() {
       </div>
     </div>
   </section>;
-}
+});

@@ -63,7 +63,8 @@ test('time and depth changes read corresponding cached frames',async()=>{
   const s=store.getState();
   assert.equal(s.gridFrame.time,'2026-10-02');
   assert.equal(s.depth,10);
-  assert.equal(s.profiles[0].temperature,29);
+  assert.equal(s.profiles[0].temperature,30); // The inspected event keeps its profile date.
+  assert.equal(s.profileDate,'2026-10-03');
   assert.equal(s.currentEvent.eventId,event.eventId);
 });
 test('event choices require occupied cells in the current time and depth slice',async()=>{

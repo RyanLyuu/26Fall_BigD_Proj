@@ -2,7 +2,8 @@
 const limit = 6;
 let active = 0;
 type Subscriber = {resolve:(value:unknown)=>void; reject:(error:unknown)=>void; cleanup:()=>void};
-type Request = {url:string; controller:AbortController; subscribers:Set<Subscriber>; started:boolean};
+type ResponseFormat = 'json' | 'binary';
+type Request = {url:string; key:string; format:ResponseFormat; controller:AbortController; subscribers:Set<Subscriber>};
 const pending = new Map<string,Request>();
 const queue:Request[] = [];
 const aborted = () => new DOMException('Aborted','AbortError');
@@ -24,33 +25,42 @@ function pump() {
   while(active < limit && queue.length) {
     const request = queue.shift()!;
     if(!request.subscribers.size) continue;
-    request.started=true; active++;
-    const timeout=setTimeout(()=>request.controller.abort(new Error('数据请求超时，请重试')),30000);
+    active++;
+    const surface=request.url.startsWith('/api/analysis/surface/');
+    const timeout=setTimeout(()=>request.controller.abort(new Error('数据请求超时，请重试')),surface?60000:30000);
     void (async()=>{
       try {
         const response=await fetch(request.url,{signal:request.controller.signal,
-          cache:request.url.startsWith('/api/analysis-objects/')?'default':'no-cache'});
+          cache:surface||request.url.startsWith('/api/analysis-objects/')?'default':'no-cache'});
         if(!response.ok) throw new Error(`数据缓存请求失败（${response.status}）`);
-        if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('服务尚未配置分析缓存接口');
-        const data=await response.json();
+        const contentType=response.headers.get('content-type');
+        let data:unknown;
+        if(request.format==='binary') {
+          if(contentType?.split(';',1)[0].trim().toLowerCase()!=='application/octet-stream') throw new Error('服务尚未配置表层二进制缓存接口');
+          data=await response.arrayBuffer();
+        } else {
+          if(!contentType?.includes('application/json')) throw new Error('服务尚未配置分析缓存接口');
+          data=await response.json();
+        }
         for(const sub of request.subscribers) {sub.cleanup();sub.resolve(data);}
       } catch(error) {
         for(const sub of request.subscribers) {sub.cleanup();sub.reject(error);}
       } finally {
         clearTimeout(timeout);
         request.subscribers.clear();
-        if(pending.get(request.url)===request)pending.delete(request.url);
+        if(pending.get(request.key)===request)pending.delete(request.key);
         active--;pump();
       }
     })();
   }
 }
-export function requestJSON<T>(url:string,signal?:AbortSignal):Promise<T> {
+function requestData<T>(format:ResponseFormat,url:string,signal?:AbortSignal):Promise<T> {
   if(signal?.aborted)return Promise.reject(aborted());
-  let request=pending.get(url);
+  const key=`${format}:${url}`;
+  let request=pending.get(key);
   if(!request) {
-    request={url,controller:new AbortController(),subscribers:new Set(),started:false};
-    pending.set(url,request);queue.push(request);
+    request={url,key,format,controller:new AbortController(),subscribers:new Set()};
+    pending.set(key,request);queue.push(request);
   }
   const shared=request;
   const result=new Promise<T>((resolve,reject)=>{
@@ -59,13 +69,19 @@ export function requestJSON<T>(url:string,signal?:AbortSignal):Promise<T> {
       shared.subscribers.delete(sub);sub.cleanup();reject(aborted());
       if(!shared.subscribers.size) {
         shared.controller.abort();
-        if(pending.get(url)===shared)pending.delete(url);
+        if(pending.get(key)===shared)pending.delete(key);
       }
     }
     shared.subscribers.add(sub);
     sub.cleanup=subscribeAbort(signal,cancel);
   });
   pump();return result;
+}
+export function requestJSON<T>(url:string,signal?:AbortSignal):Promise<T> {
+  return requestData<T>('json',url,signal);
+}
+export function requestBinary(url:string,signal?:AbortSignal):Promise<ArrayBuffer> {
+  return requestData<ArrayBuffer>('binary',url,signal);
 }
 
 /** Size bounded, access-ordered application cache. Weight is an estimated byte count. */

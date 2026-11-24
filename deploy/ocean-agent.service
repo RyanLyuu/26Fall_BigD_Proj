@@ -1,0 +1,26 @@
+[Unit]
+Description=Ocean Workbench research assistant
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/ocean-workbench/ocean-agent/current
+Environment=PYTHONUNBUFFERED=1
+Environment=OCEAN_AGENT_CACHE_ROOT=/opt/ocean-workbench/analysis-cache
+EnvironmentFile=/etc/ocean-workbench/ocean-agent.env
+# Conversation history and browser receipts live in this worker's memory.
+ExecStart=/opt/ocean-workbench/ocean-agent/current/.venv/bin/python -B -m uvicorn ocean_agent.api:app --host 127.0.0.1 --port 8010 --workers 1 --limit-concurrency 12 --timeout-graceful-shutdown 15
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

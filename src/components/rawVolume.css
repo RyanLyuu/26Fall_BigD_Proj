@@ -1,0 +1,58 @@
+.volume-dialog {
+  width: calc(100vw - 48px); max-width: none; height: calc(100dvh - 40px); max-height: none;
+  margin: auto; padding: 0; overflow: hidden; box-sizing: border-box;
+  background: #f9fbfd; color: #202e40; border: 1px solid #e1e7ef; border-radius: 16px;
+  box-shadow: 0 20px 85px #101d3045; font: inherit;
+}
+.volume-dialog::backdrop { background: rgba(19,31,48,.60); backdrop-filter: blur(5px); }
+.volume-shell { height: 100%; display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
+.volume-head,.volume-foot { background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px clamp(15px,2.5vw,40px); }
+.volume-head { border-bottom: 1px solid #dfe6ed; }
+.volume-heading h2 { font-size: clamp(18px,2vw,24px); font-weight: 650; margin: 0; }
+.volume-heading p { display: flex; gap: 7px; align-items: center; margin: 4px 0 0; font-size: 12px; color: #58687b; }
+.volume-heading i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.volume-controls,.volume-controls label,.volume-reset { display: inline-flex; align-items: center; gap: 8px; }
+.volume-controls label { color: #5a687a; font-size: 13px; }
+.volume-dialog button,.volume-dialog select { font: inherit; color: inherit; }
+.volume-controls button,.volume-controls select,.volume-stepper button,.volume-status button {
+  border: 1px solid #d7e0ea; background: #fff; border-radius: 7px; cursor: pointer; height: 34px;
+}
+.volume-controls select { padding: 0 6px; }
+.volume-controls button,.volume-stepper button { display: inline-flex; justify-content: center; align-items: center; padding: 0 10px; }
+.volume-controls .volume-reset { font-size: 13px; }
+.volume-controls .volume-close { width: 34px; margin-left: 5px; border-color: transparent; color: #596a7d; }
+.volume-dialog button:hover:not(:disabled),.volume-dialog select:hover { border-color: #a5bacd; background: #eff5fa; }
+.volume-dialog :is(button,select,canvas):focus-visible { outline: 2px solid #477da7; outline-offset: 2px; }
+.volume-stage { position: relative; min-height: 0; min-width: 0; background: radial-gradient(ellipse at 50% 44%,#fff,#f5f8fb); }
+.volume-status { position: absolute; z-index: 1; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  display: grid; justify-items: center; gap: 8px; width: max-content; max-width: 85%; padding: 15px 20px; border-radius: 10px;
+  background: #f9fbfdef; font-size: 14px; text-align: center; pointer-events: none; }
+.volume-status .anticon { color: #738ba4; font-size: 22px; margin-bottom: 5px; }
+.volume-status :is(b,strong) { font-weight: 550; }
+.volume-status small,.volume-foot small { font-size: 12px; color: #63758a; }
+.volume-status button { pointer-events: auto; padding-inline: 15px; height: 29px; font-size: 12px; }
+.volume-foot { border-top: 1px solid #dfe6ed; display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); }
+.volume-caption strong,.volume-caption small,.volume-stepper b,.volume-stepper small { display:block; }
+.volume-caption strong { font-size: 13px; font-weight: 560; margin-bottom: 3px; }
+.volume-stepper { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.volume-stepper > div { min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
+.volume-stepper b { font-size: 15px; font-weight: 600; }
+.volume-stepper small { margin-top: 2px; font-size: 11px; }
+.volume-stepper button { width: 34px; }
+.volume-stepper button:disabled { opacity: .33; cursor: default; }
+.volume-hint { justify-self: end; text-align: right; }
+@media (max-width: 720px) {
+  .volume-dialog { width: 100vw; height: 100dvh; border: none; border-radius: 0; }
+  .volume-heading p { font-size: 10px; gap: 4px; }
+  .volume-head,.volume-foot { padding: 12px; }
+  .volume-controls,.volume-controls label { gap: 4px; }
+  .volume-controls .volume-close { margin: 0; }
+  .volume-reset span:not(.anticon),.volume-hint { display: none; }
+  .volume-foot { grid-template-columns: 1fr; justify-items: center; gap: 8px; }
+  .volume-caption { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  .volume-caption strong { margin: 0; } .volume-caption small { font-size: 10px; }
+}
+@media (max-width: 460px) {
+  .volume-head { flex-wrap: wrap; }
+  .volume-controls { margin-left: auto; }
+}

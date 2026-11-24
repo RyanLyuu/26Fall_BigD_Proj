@@ -1,0 +1,16 @@
+.agent-content { display: grid; gap: 14px; }
+.agent-context { display: grid; gap: 5px; padding: 11px 13px; background: #f3f6fa; border-radius: 8px; }
+.agent-context span, .agent-note, .agent-working { font-size: 13px; color: #526177; }
+.agent-suggestions { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-suggestions button { height: auto; min-height: 24px; white-space: normal; text-align: left; }
+.agent-messages { display: grid; gap: 11px; }
+.agent-messages:empty { display: none; }
+.agent-message { width: fit-content; max-width: 100%; border-radius: 8px; padding: 9px 12px; background: #f4f6f8; }
+.agent-message-user { justify-self: end; background: #e9f0fe; }
+.agent-message strong { display: block; font-size: 12px; color: #526177; margin-bottom: 3px; }
+.agent-message div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-composer { display: grid; gap: 8px; }
+.agent-composer-controls { display: flex; gap: 9px; align-items: end; }
+.agent-composer-controls textarea { flex: 1; }
+.agent-error { display: grid; gap: 6px; justify-items: start; color: #9b332a; }
+.agent-note { margin: 0; }

@@ -29,6 +29,8 @@ from ..acquisition.cmems_sync import (atomic_json, digest, file_digest, read_man
 from ..common.time_axis import attach_time_support
 from ..tracking.ocetrac_tracking import TrackingConfig, track_anomalies
 from .map_values import MAP_VALUES_VERSION, METRIC, enrich_existing, publish_values, reference_std
+from .raw_volume import RAW_VOLUME_VERSION, enrich_raw_volume, publish_raw_volume
+from .surface_cache import publish_surfaces
 
 LOG = logging.getLogger(__name__)
 VARIABLES = ('thetao', 'o2', 'ph')
@@ -46,23 +48,37 @@ def utc_now():
 
 def public_json(path: Path, value):
     """Compact, strict JSON; published files are readable by nginx, not writable."""
-    if not any(parent.name == 'public' for parent in path.parents):
-        raise ValueError('Publication must stay in a dedicated public subtree')
-    path.parent.mkdir(parents=True, exist_ok=True)
     # Native-map JSON is the largest published payload. Store it precompressed
     # only; nginx gzip_static/gunzip serves the same logical .json URL to both
     # browsers and clients that do not support compression.
-    compressed = path.name.endswith(('-native.json', '-values-v1.json'))
-    target = path.with_name(path.name+'.gz') if compressed else path
+    shard = path.name.endswith(('-native.json', '-values-v1.json', '-raw-volume-v1.json'))
+    compressed = shard or path.name.endswith(('-surface-v1.json', '-surface-v2.json'))
+    content = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    if compressed:
+        path = path.with_name(path.name+'.gz')
+        # A full historical rebuild can coexist with the live generation.
+        # Tighter compression here saves disk and keeps the original JSON.
+        content = gzip_public(content, level=5 if shard else 3)
+    public_bytes(path, content)
+
+
+def gzip_public(content: bytes, *, level=3) -> bytes:
+    return gzip.compress(content, compresslevel=level, mtime=0)
+
+
+def public_bytes(path: Path, content: bytes):
+    """Atomically place a file within the dedicated public subtree."""
+    if not any(parent.name == 'public' for parent in path.parents):
+        raise ValueError('Publication must stay in a dedicated public subtree')
+    path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.publish-')
     try:
         with os.fdopen(descriptor, 'wb') as stream:
-            content = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
-            stream.write(gzip.compress(content, compresslevel=3, mtime=0) if compressed else content)
+            stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
             os.fchmod(stream.fileno(), 0o644)
-        os.replace(temporary, target)
+        os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
     for parent in [path.parent, *path.parent.parents]:
@@ -337,6 +353,7 @@ def process_window(root, out, records, baseline_records, cfg, mode, token, pipel
         morphology_radius=pipeline['morphology_radius'], minimum_horizontal_cells=pipeline['minimum_horizontal_cells'],
         horizontal_area_quantile=pipeline['horizontal_area_quantile'])
     mask_cache.to_netcdf(out/'masks.nc', engine='h5netcdf', encoding={v: {'zlib': True, 'complevel': 2} for v in mask_cache.data_vars})
+    publish_raw_volume(mask_cache, out)
     catalogue = []
     for event_id, event in events.items():
         public_json(out/'public'/f'{event_id}.json', event)
@@ -357,7 +374,8 @@ def process_window(root, out, records, baseline_records, cfg, mode, token, pipel
             public_json(out/'public'/f'{name}-native.json', {'cells': native, **meta})
             frames.append({'date': day, 'depth': float(depth), 'name': name, **meta})
     publish_values(cube, processed, thresholds, scales, out)
-    return {'schema': SCHEMA, 'mapValuesVersion': MAP_VALUES_VERSION, 'frames': frames, 'referenceSamples': counts,
+    return {'schema': SCHEMA, 'mapValuesVersion': MAP_VALUES_VERSION, 'rawVolumeVersion': RAW_VOLUME_VERSION,
+            'frames': frames, 'referenceSamples': counts,
             'events': len(events), 'warnings': ['Spatial tile/window tracking; no global identity stitching.',
             'Recent reference is an available-window same-month percentile, NOT a climatological baseline.']}
 
@@ -453,6 +471,13 @@ def _build_cache(root, cache, cfg, pipeline):
                     metadata['mapValuesVersion'] = MAP_VALUES_VERSION
                     atomic_json(metadata_path, metadata)
                     gc.collect()
+                if metadata.get('rawVolumeVersion') != RAW_VOLUME_VERSION:
+                    LOG.info('Publishing pre-Ocetrac volume %s %s %s from saved masks', mode, tile, signature)
+                    if shutil.disk_usage(cache).free < pipeline['cache_reserve_gb']*1e9:
+                        raise OSError('Cache disk reserve reached')
+                    enrich_raw_volume(obj)
+                    metadata['rawVolumeVersion'] = RAW_VOLUME_VERSION
+                    atomic_json(metadata_path, metadata)
                 objects_used.add(signature)
                 for frame in metadata['frames']:
                     frames[(mode, frame['date'], frame['depth'])].append({
@@ -469,11 +494,13 @@ def _build_cache(root, cache, cfg, pipeline):
                             'knownCells': sum(m['knownCells'] for m in members),
                             'anomalyCells': sum(m['anomalyCells'] for m in members),
                             'forecast': any(m['forecast'] for m in members),
-                            'tiles': [{key:m[key] for key in ('tile','bounds','object','name')} for m in members]})
+                            'tiles': [{key:m[key] for key in ('tile','bounds','object','name','anomalyCells')} for m in members]})
+        publish_surfaces(cache, periods, pipeline['cache_reserve_gb']*1e9, require_binary=True)
         index = {'schema': SCHEMA, 'generatedAt': utc_now(), 'source': 'CMEMS_MODEL_PRODUCT',
                  'nativeResolution': cfg['resolution'], 'engineRevision': ENGINE_REVISION,
                  'gridStage': 'ocetrac_processed_events',
                  'mapValuesVersion': MAP_VALUES_VERSION,
+                 'rawVolumeVersion': RAW_VOLUME_VERSION,
                  'mapIntensity': {'metric': METRIC, 'displayRange': [0, 2],
                      'reference': 'same samples/month/grid/depth as detection thresholds',
                      'formula': 'mean(max(directional(value-threshold),0)/reference_std) over displayed event variables',
@@ -495,8 +522,10 @@ def _build_cache(root, cache, cfg, pipeline):
                      '月、日保持原始时间单位；历史与近期产品之间若有空缺，不补造数据。'],
                  'objects': sorted(objects_used)}
         # Fingerprint excludes build timestamps; unchanged input avoids frontend churn.
-        revision = digest({'objects': index['objects'], 'mapValuesVersion': MAP_VALUES_VERSION,
-                           'periods': [(f['mode'], f['date'], f['depth']) for f in periods]})[:24]
+        revision = digest({'perTileCounts': 1, 'objects': index['objects'], 'mapValuesVersion': MAP_VALUES_VERSION,
+                           'rawVolumeVersion': RAW_VOLUME_VERSION,
+                           'periods': [(f['mode'], f['date'], f['depth'], f.get('surface'), f.get('surfaceMap'),
+                                        f.get('surfaceCore')) for f in periods]})[:24]
         index['revision'] = revision
         public = cache/'public'
         generation = public/'generations'/f'{revision}.json'
@@ -521,14 +550,29 @@ def cleanup_cache(cache, keep):
     Retain old generations for >=24h to protect clients holding an older index.
     """
     import time
-    generations = sorted((cache/'public'/'generations').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
-    retained = [p for i, p in enumerate(generations) if i < keep or time.time()-p.stat().st_mtime < 86400]
-    live = set()
+    public = cache/'public'
+    pointer = public/'latest.json'
+    current = public/json.loads(pointer.read_text())['index'] if pointer.is_file() else None
+    generations = sorted((public/'generations').glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+    retained = [p for i, p in enumerate(generations)
+                if p == current or i < keep or time.time()-p.stat().st_mtime < 86400]
+    live, legacy_surfaces, binary_surfaces = set(), set(), set()
     for path in retained:
-        live.update(json.loads(path.read_text())['objects'])
+        index = json.loads(path.read_text())
+        live.update(index['objects'])
+        legacy_surfaces.update(f["surface"]+'-surface-v1.json.gz' for f in index['frames'] if f.get('surface'))
+        legacy_surfaces.update(f["surfaceMap"]+'-surface-v2.json.gz' for f in index['frames'] if f.get('surfaceMap'))
+        binary_surfaces.update(f['surfaceCore'] for f in index['frames'] if f.get('surfaceCore'))
     for path in generations:
         if path not in retained:
             path.unlink()
     for obj in (cache/'objects').iterdir():
         if obj.is_dir() and obj.name not in live and time.time()-obj.stat().st_mtime > 86400:
             shutil.rmtree(obj)
+    surface_dir = public/'surface'
+    for path in surface_dir.glob('*-surface-v[12].json.gz'):
+        if path.name not in legacy_surfaces and time.time()-path.stat().st_mtime > 86400:
+            path.unlink()
+    for path in surface_dir.glob('*-surface-v3*.bin.gz'):
+        if path.name.partition('-surface-v3')[0] not in binary_surfaces and time.time()-path.stat().st_mtime > 86400:
+            path.unlink()

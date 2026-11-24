@@ -1,28 +1,46 @@
 import { Button, Modal } from 'antd';
 import { DownloadOutlined, RobotOutlined, CheckCircleFilled, ExclamationCircleOutlined } from '@ant-design/icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useAnalysisStore } from './store/useAnalysisStore';
 import OceanMap from './components/OceanMap';
 import EventSummary from './components/EventSummary';
 import AnalysisTabs from './components/AnalysisTabs';
 import AIAssistantDrawer from './components/AIAssistantDrawer';
 import EventList from './components/EventList';
+import { eventFocusCenter } from './lib/eventSelection';
+import { createAnalysisHost, type AnalysisMapHandle } from './lib/agentAnalysisHost';
 import type { OceanEvent } from './types';
 import SelectionBar from './components/SelectionBar';
 export default function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const s = useAnalysisStore();
   const [showEvents,setShowEvents]=useState(()=>window.location.hash==='#events');
-  const [focusEvent,setFocusEvent]=useState<OceanEvent|null>(null);
+  const [focusEvent,setFocusEvent]=useState<{eventId:string;center:OceanEvent['coordinates']}|null>(null);
+  const viewportRef=useRef<AnalysisMapHandle>(null);
+  const agentHost=useMemo(()=>createAnalysisHost({
+    getMap:()=>viewportRef.current,
+    isVisible:()=>window.location.hash!=='#events',
+    reveal:()=>{
+      if(window.location.hash!=='#events')return;
+      window.location.hash='analysis';
+      flushSync(()=>{setFocusEvent(null);setShowEvents(false);});
+      window.scrollTo(0,0);
+    },
+  }),[]);
   useEffect(()=>{
     const navigate=()=>{const list=window.location.hash==='#events';setShowEvents(list);if(list)setFocusEvent(null);};
     window.addEventListener('hashchange',navigate);
     return ()=>window.removeEventListener('hashchange',navigate);
   },[]);
   function openEvent(event:OceanEvent){
-    if(s.isRunning||s.retryFrame)return;
-    void s.selectEvent(event);
-    setFocusEvent(event);
+    const state=useAnalysisStore.getState();
+    if(state.isRunning||state.retryFrame)return;
+    const target=state.events.find(item=>item.eventId===event.eventId);
+    if(!target)return;
+    void state.selectEvent(target);
+    setFocusEvent({eventId:target.eventId,center:eventFocusCenter(state.gridFrame,target)});
+    setShowEvents(false);
     window.location.hash='analysis';
     window.scrollTo(0,0);
   }
@@ -34,7 +52,7 @@ export default function App() {
     return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[]);
   function exportResult(){
-    const blob=new Blob([JSON.stringify({revision:s.index?.revision,source:s.sourceMode,date:s.date,depth:s.depth,event:s.eventData??s.currentEvent,timeline:s.timeline,profile:s.profiles,limitations:s.index?.limitations},null,2)],{type:'application/json'});
+    const blob=new Blob([JSON.stringify({revision:s.index?.revision,source:s.sourceMode,date:s.date,depth:s.depth,timelineDepth:s.timelineDepth,profileDate:s.profileDate,profileDepth:s.profileDepth,event:s.eventData??s.currentEvent,timeline:s.timeline,profile:s.profiles,limitations:s.index?.limitations},null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=`ocean-analysis-${s.date}.json`;anchor.click();URL.revokeObjectURL(url);
   }
 
@@ -55,7 +73,7 @@ export default function App() {
     <main className="page">
       <SelectionBar/>
       {showEvents ? <EventList onOpen={openEvent}/> : <section className="analysis-grid">
-        <div className="map-column"><OceanMap initialCenter={focusEvent?.eventId===s.currentEvent?.eventId?focusEvent?.coordinates:undefined}/></div>
+        <div className="map-column"><OceanMap viewportRef={viewportRef} initialCenter={focusEvent?.eventId===s.currentEvent?.eventId?focusEvent?.center:undefined}/></div>
         <aside className="analysis-rail" aria-label="事件摘要与可视化">
           <EventSummary/>
           <AnalysisTabs/>
@@ -63,6 +81,6 @@ export default function App() {
       </section>}
     </main>
     <footer><span>海洋复合极端事件智能分析系统</span><span>{s.sourceMode==='demo'?'合成演示数据':`缓存发布时间 ${s.index?.generatedAt?new Date(s.index.generatedAt).toLocaleString():'尚未发布'}`} · v0.3.0</span></footer>
-    <AIAssistantDrawer open={aiOpen} onClose={() => setAiOpen(false)}/>
+    <AIAssistantDrawer open={aiOpen} onClose={() => setAiOpen(false)} host={agentHost}/>
   </div>;
 }

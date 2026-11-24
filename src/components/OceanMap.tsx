@@ -1,16 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import maplibregl from 'maplibre-gl';
 import type { FeatureCollection, LineString } from 'geojson';
 import { AimOutlined, GlobalOutlined, MinusOutlined, PlusOutlined, SelectOutlined } from '@ant-design/icons';
 import { useAnalysisStore } from '../store/useAnalysisStore';
 import { eventLayers } from '../lib/eventLayers';
 import { gridGeoJSON } from '../lib/oceanGrid';
+import { getCellMeasurements } from '../lib/analysisApi';
 import { createGridWorkerClient, type GridWorkerClient } from '../lib/gridWorkerClient';
 import type { HitResponse } from '../lib/gridWorkerProtocol';
 import { createGlobeLighting } from '../lib/globeLighting';
-import type { OceanGridCell } from '../types';
+import type { OceanGridCell, OceanGridFrame } from '../types';
+import type { AnalysisMapHandle } from '../lib/agentAnalysisHost';
 
 const emptyGeoJSON: FeatureCollection = {type:'FeatureCollection',features:[]};
+import { smoothTiles } from '../lib/smoothTiles';
 const homeCenter: [number, number] = [95, 20];
 type InteractionMode = 'rotate' | 'select';
 
@@ -45,15 +48,17 @@ function syncEvents(map: maplibregl.Map, mode: InteractionMode) {
   if(mode==='rotate')(map.getSource('selection') as maplibregl.GeoJSONSource).setData(emptyGeoJSON);
 }
 
-export default function OceanMap({initialCenter}:{initialCenter?:[number,number]}) {
+export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[number,number];viewportRef?:Ref<AnalysisMapHandle>}) {
   const startCenter=useRef(initialCenter).current;
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [mode, setMode] = useState<InteractionMode>(startCenter?'select':'rotate');
   const modeRef = useRef<InteractionMode>(mode);
   const workerRef = useRef<GridWorkerClient | null>(null);
+  const preparedFrame=useRef<OceanGridFrame|undefined>(undefined);
   const syncSelectionRef = useRef<() => void>(() => {});
   const [workerError,setWorkerError]=useState(false);
+  const surface=useRef<ReturnType<typeof smoothTiles>|null>(null);
   const clearHoverRef = useRef<() => void>(() => {});
   const [mapError, setMapError] = useState(false);
   const [focusHint, setFocusHint] = useState(false);
@@ -92,7 +97,6 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
           },
           layers: [
             { id: 'ocean', type: 'background', paint: { 'background-color': '#eef0f2' } },
-            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': '#303439' } },
             { id: 'graticule', type: 'line', source: 'grid', paint: {
               'line-color': '#fff', 'line-width': 0.5, 'line-opacity': 0.04,
             } },
@@ -114,8 +118,8 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
             { id: 'event-outline', type: 'line', source: 'selection', paint: {
               'line-color': '#2864df', 'line-width': 1.8, 'line-opacity': 0.95,
             } },
-            // The detailed land mask sits above the measured cells: coastal
-            // pixels stay square but never paint over islands or the mainland.
+            // Both land masks clip the event surface at the coastline.
+            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': '#303439' } },
             { id: 'detail-land', type: 'fill', source: 'land-detail', minzoom: 3, paint: {
               'fill-color': '#303439',
             } },
@@ -218,7 +222,16 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
       workerRef.current?.click(event.lngLat.lng,event.lngLat.lat,useAnalysisStore.getState().selectedLayers,points);
     });
     const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, className: 'grid-popup' });
+    let tooltipCell: OceanGridCell|undefined, tooltipFrame: OceanGridFrame|undefined;
+    let measurementTimer: ReturnType<typeof setTimeout>|undefined;
+    let measurementRequest: AbortController|undefined;
+    const stopMeasurements = () => {
+      clearTimeout(measurementTimer);
+      measurementRequest?.abort();
+      measurementRequest=undefined;
+    };
     const hideHover = () => {
+      stopMeasurements();tooltipCell=undefined;tooltipFrame=undefined;
       popup.remove();showHover(null);
       map.getCanvas().style.cursor=modeRef.current==='select'?'crosshair':'grab';
     };
@@ -226,12 +239,17 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
     clearHoverRef.current=clearHover;
     const onHover = (message:HitResponse|null) => {
       const hit=message?.cell;
-      if(!hit||!message||modeRef.current!=='select'||map.isMoving()){hideHover();return;}
+      if(!hit||!message||modeRef.current!=='select'||map.isMoving()||useAnalysisStore.getState().isRunning){hideHover();return;}
       const state=useAnalysisStore.getState();
       const event={point:map.project([message.longitude,message.latitude]),lngLat:new maplibregl.LngLat(message.longitude,message.latitude)};
       map.getCanvas().style.cursor='pointer';
       const hovered = eventForCell(hit, event.point);
       showHover(hovered && hovered.eventId !== state.currentEvent?.eventId ? hovered.eventId : null);
+      if(tooltipFrame===state.gridFrame&&tooltipCell?.longitude===hit.longitude&&tooltipCell.latitude===hit.latitude){
+        popup.setLngLat(event.lngLat);
+        return;
+      }
+      stopMeasurements();tooltipCell=hit;tooltipFrame=state.gridFrame;
       const cell = gridGeoJSON({...state.gridFrame,cells:[hit]}).features[0].properties!;
       const text = document.createElement('div');
       const title = document.createElement('strong');
@@ -241,20 +259,37 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
       const latitude = Number(cell.latitude);
       coordinates.textContent = `${Math.abs(longitude).toFixed(3)}°${longitude < 0 ? 'W' : 'E'} · ${Math.abs(latitude).toFixed(3)}°${latitude < 0 ? 'S' : 'N'}`;
       text.append(title, coordinates);
-      if (useAnalysisStore.getState().gridFrame.colorMetric === 'standardizedThresholdExcess') {
+      if (state.gridFrame.colorMetric === 'standardizedThresholdExcess') {
         const score = document.createElement('span');
         score.textContent = cell.intensity === null || cell.intensity === undefined
           ? '标准化强度不可用（参考波动不足）'
           : `标准化超阈强度 ${Number(cell.intensity).toFixed(2)}`;
         text.append(score);
-        for (const [key,label,unit,threshold] of [
-          ['temperature','温度','°C','temperatureThreshold'],
-          ['oxygen','溶解氧','mmol/m³','oxygenThreshold'],
-          ['ph','pH','','phThreshold'],
-        ]) {
-          const line=document.createElement('span');
-          line.textContent=`${label} ${Number(cell[key]).toFixed(key==='ph'?3:2)} ${unit} · 阈值 ${Number(cell[threshold]).toFixed(key==='ph'?3:2)}`;
-          text.append(line);
+        const appendValues = ({values,thresholds}:NonNullable<OceanGridCell['measurements']>) => {
+          const labels=['温度','溶解氧','pH'], units=['°C','mmol/m³',''];
+          values.forEach((value,i)=>{
+            const line=document.createElement('span'), decimals=i===2?3:2;
+            line.textContent=`${labels[i]} ${value.toFixed(decimals)} ${units[i]} · 阈值 ${thresholds[i].toFixed(decimals)}`;
+            text.append(line);
+          });
+        };
+        if(hit.measurements)appendValues(hit.measurements);
+        else if(state.gridFrame.measurementFrame){
+          const frame=state.gridFrame.measurementFrame;
+          const status=document.createElement('span');
+          status.textContent='正在读取格点数值…';
+          text.append(status);
+          // A brief dwell avoids sending a request for each cell crossed.
+          measurementTimer=setTimeout(()=>{
+            const controller=new AbortController();
+            measurementRequest=controller;
+            void getCellMeasurements(frame,hit,controller.signal).then(values=>{
+              if(controller.signal.aborted)return;
+              status.remove();appendValues(values);
+            }).catch(()=>{
+              if(!controller.signal.aborted)status.textContent='格点数值暂不可用';
+            });
+          },180);
         }
       } else {
         const fraction = document.createElement('span');
@@ -272,8 +307,14 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
     };
     try {
       const worker=new Worker(new URL('../workers/oceanGrid.worker.ts',import.meta.url),{type:'module'});
+      if(typeof OffscreenCanvas!=='undefined'&&new URLSearchParams(location.search).get('grid')!=='native')
+        surface.current=smoothTiles(map,worker,maplibregl,geojson=>{
+          preparedData=geojson;
+          (map.getSource('cells') as maplibregl.GeoJSONSource|undefined)?.setData(geojson);
+        });
       workerRef.current=createGridWorkerClient(worker,{
         onFrame:message=>{
+          surface.current?.frame(message.jobId,preparedFrame.current);
           preparedData=message.geojson;
           (map.getSource('cells') as maplibregl.GeoJSONSource|undefined)?.setData(preparedData);
           syncEvents(map,modeRef.current);syncSelectionRef.current();setWorkerError(false);
@@ -286,10 +327,10 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
         onError:error=>{hideHover();setWorkerError(true);console.warn('地图数据计算失败',error);},
       });
       workerRef.current.setMode(modeRef.current);
-      workerRef.current.prepare(useAnalysisStore.getState().gridFrame);
+
     }catch(error){setWorkerError(true);console.warn('地图计算线程无法启动',error);}
     map.on('mousemove',event=>{
-      if(modeRef.current!=='select'||map.isMoving()){clearHover();return;}
+      if(modeRef.current!=='select'||map.isMoving()||useAnalysisStore.getState().isRunning){clearHover();return;}
       workerRef.current?.hover(event.lngLat.lng,event.lngLat.lat,useAnalysisStore.getState().selectedLayers);
     });
     map.getCanvas().addEventListener('mouseleave', clearHover);
@@ -306,8 +347,9 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
       observer.disconnect();
       map.getCanvas().removeEventListener('mouseleave', clearHover);
       clearHoverRef.current = () => {};
+      surface.current?.dispose();surface.current=null;
       syncSelectionRef.current=()=>{};workerRef.current?.dispose();workerRef.current=null;
-      popup.remove();
+      stopMeasurements();popup.remove();
       mapRef.current = null;
       map.remove();
     };
@@ -321,11 +363,11 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
 
   useEffect(() => {
     clearHoverRef.current();
-    workerRef.current?.prepare(s.gridFrame);
+    preparedFrame.current=s.gridFrame;surface.current?.reset();workerRef.current?.prepare(s.gridFrame);
   }, [s.gridFrame]);
+  useEffect(() => {if(s.isRunning)clearHoverRef.current();}, [s.isRunning]);
 
-  function toggleMode() {
-    const next = mode === 'rotate' ? 'select' : 'rotate';
+  function changeMode(next: InteractionMode) {
     modeRef.current = next;
     workerRef.current?.setMode(next);
     clearHoverRef.current();
@@ -350,6 +392,36 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
       : '海洋事件地球仪，点击事件查看详情，使用加减按钮缩放');
   }
 
+  useImperativeHandle(viewportRef, () => ({
+    getBounds() {
+      const bounds = mapRef.current?.getBounds();
+      if (!bounds) return undefined;
+      const west = bounds.getWest(), east = bounds.getEast();
+      const lon = (value: number) => value > 180 || value < -180 ? ((value + 180) % 360 + 360) % 360 - 180 : value;
+      const south = Math.max(-90, bounds.getSouth()), north = Math.min(90, bounds.getNorth());
+      return east - west >= 360 ? [-180, south, 180, north] : [lon(west), south, lon(east), north];
+    },
+    fitBounds(bounds) {
+      const map = mapRef.current;
+      if (!map || !ref.current || !ref.current.clientWidth || !ref.current.clientHeight) return false;
+      // A short, synchronous camera update gives the assistant real bounds to
+      // acknowledge. MapLibre's camera accounts for limits and screen aspect.
+      const world = bounds[2] - bounds[0] >= 360;
+      const camera = world
+        ? { center: homeCenter, zoom: globeZoom(ref.current), bearing: 0, pitch: 0 }
+        : map.cameraForBounds(new maplibregl.LngLatBounds(bounds).adjustAntiMeridian(), { padding: 28, maxZoom: 7 });
+      if (!camera?.center || !Number.isFinite(camera.zoom)) return false;
+      map.stop().jumpTo(camera);
+      return true;
+    },
+    focusEvent(center) {
+      const map = mapRef.current;
+      if (!map) return;
+      if (modeRef.current !== 'select') changeMode('select');
+      map.stop().jumpTo({ center, zoom: Math.max(3.7, map.getZoom()) });
+    },
+  }));
+
   function resetView() {
     if (!ref.current) return;
     setFocusHint(false);
@@ -363,7 +435,7 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
   return <section className={`map-wrap panel mode-${mode}`} aria-label="事件空间分布">
     <div className="map-toolbar">
       <h2>复合极端事件分布</h2>
-      <button className="mode-switch" onClick={toggleMode} aria-pressed={mode === 'select'}
+      <button className="mode-switch" onClick={() => changeMode(mode === 'rotate' ? 'select' : 'rotate')} aria-pressed={mode === 'select'}
         title={mode === 'rotate' ? '切换为事件点击模式' : '切换为地球旋转模式'}>
         {mode === 'rotate' ? <GlobalOutlined/> : <SelectOutlined/>}
         <span>{mode === 'rotate' ? '旋转模式' : '事件模式'}</span>
@@ -386,7 +458,7 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
       </div>
       <div className="map-legend" aria-label="事件图层筛选">
         <div className="legend-heading">
-          <span title={s.gridFrame.colorMetric==='standardizedThresholdExcess'?'颜色区分事件类型，深浅表示对应要素的标准化超阈强度，灰色表示强度不可用。':undefined}>{showDepthFraction ? `${s.gridFrame.depthRange[0]}–${s.gridFrame.depthRange[1]} m 受影响水层占比` : `${s.depth} m · 事件类型`}</span>
+          <span title={s.gridFrame.colorMetric==='standardizedThresholdExcess'?'颜色区分事件类型，深浅表示对应要素的标准化超阈强度，灰色表示强度不可用。':undefined}>{showDepthFraction ? `${s.gridFrame.depthRange[0]}–${s.gridFrame.depthRange[1]} m 受影响水层占比` : (s.gridFrame.colorMetric==='standardizedThresholdExcess'?'事件类型 · 超阈强度':'事件类型')}</span>
           <span className="legend-note">{s.gridFrame.source === 'demo' ? '合成演示 · 非观测数据' : s.gridFrame.time}</span>
           <button className={s.selectedLayers.length === eventLayers.length ? 'active' : ''}
             aria-pressed={s.selectedLayers.length === eventLayers.length} onClick={() => s.setEventFactors(s.selectedLayers.length === eventLayers.length ? [] : ['all'])}>全选</button>
@@ -407,7 +479,7 @@ export default function OceanMap({initialCenter}:{initialCenter?:[number,number]
     </div>
     <div className="map-status">
       <span>当前日期 <b>{s.gridFrame.time ?? s.date}</b></span>
-      <span>当前深度 <b>{s.depth} m</b></span>
+      <span>{s.gridFrame.source==='demo'?'演示水层':'表层'} <b>{s.gridFrame.source==='demo'?s.gridFrame.depthRange.join('–')+' m':s.gridFrame.time?s.depth+' m':'—'}</b></span>
       <span>空间格点 <b>{s.gridFrame.resolutionDegrees}°</b></span>
     </div>
   </section>;
