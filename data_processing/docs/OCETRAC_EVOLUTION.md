@@ -100,7 +100,9 @@ python -m venv .venv
 
 混合输入的 LMF 按月均／日均分开输出，不把一个月和一天当作同等采样机会混成一个概率。LMF 仍是区域统计，不能解释为生态损害。
 
-## 已有近期样本的运行
+## 近期样本的运行
+
+先按[三变量预处理示例](COMPOUND_DETECTION.md#三变量的近期数据)生成 `data/processed/compound_recent_input.nc`。
 
 ```bash
 .venv/bin/python -B -m data_processing.detection.compound_detection \

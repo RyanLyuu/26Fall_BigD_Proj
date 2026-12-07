@@ -33,7 +33,7 @@ python -m pip install -r ocean_agent/requirements.txt
 python -m uvicorn ocean_agent.api:app --host 127.0.0.1 --port 8010
 ```
 
-启动后可在 `http://127.0.0.1:8010/docs` 查看接口。未配置模型时，对话接口会返回 503。下面的测试使用本地脚本模型走完后端调用和浏览器回执，无需凭据：
+启动后可在 `http://127.0.0.1:8010/docs` 查看接口。若要在开发网页中使用这个本地服务，另开一个终端运行 `npm run dev:local-agent`。普通的 `npm run dev` 使用已部署的 Agent。未配置模型时，本地对话接口会返回 503。下面的测试使用本地脚本模型走完后端调用和浏览器回执，无需凭据：
 
 ```sh
 python -m pip install -r ocean_agent/requirements-test.txt
@@ -44,8 +44,10 @@ node_modules/.bin/tsc --noEmit --strict --target ES2020 --module ESNext \
 
 ## 平台接入与能力边界
 
-- **前端**：助手抽屉已经连接到 `src/lib/agentAnalysisHost.ts`。Vite 开发服务器会把 `/api/agent` 转发到本机服务；线上由 Nginx 转发。事件定位会校验数据版本和分片，页面只切换到已发布的表层切片。
+- **前端**：助手窗口通过 `src/lib/agentAnalysisHost.ts` 读取和操作当前页面。默认开发模式通过 Vite 转发到线上，再由 Nginx 转发到线上 Agent；仅 `npm run dev:local-agent` 将 `/api/agent` 转发到本机。事件定位会校验数据版本和分片，页面只切换到已发布的表层切片。
 - **后端**：默认读取本地 `data/analysis-cache`，线上工具只读取网站已公开的缓存。完整轨迹和谱系、自由区域统计及 Agent 文件导出暂未开放。方法文档不注册为线上工具；本地部署可在确认文档可交给模型处理后设置 `OCEAN_AGENT_ENABLE_LOCAL_DOCS=1`。
 - **模型**：使用 DeepSeek 时，提交的问题、相关页面状态以及公开分析工具的查询结果会用于生成回答。
 
 会话在单进程内存中保存，闲置一小时后过期，重启会清空。服务器配置见 [部署说明](../deploy/README.md#海洋研究助手)。
+
+每个处理阶段最多调用模型 32 次、调用后端工具 96 次，累计输入和输出上限为 200 万 tokens。累计用量包含每次请求重复发送的历史消息和工具结果，不等同于模型的单次上下文长度。DeepSeek 单次输出上限为 16,384 tokens。收到页面回执后若达到阶段上限，仍会显示浏览器确认的操作结果。

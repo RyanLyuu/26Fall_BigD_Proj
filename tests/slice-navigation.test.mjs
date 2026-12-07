@@ -18,7 +18,7 @@ async function setup(t,slowDetail=false){
    }
    const id=url.endsWith('A.json')?'A':'B',date=id==='A'?dayA:dayB;
    if(id==='A'&&slowDetail)await detail.promise;
-   return json({...event(id,date),timeline:[{date}],profiles:{[date]:[{depth:20}]}});
+   return json({...event(id,date),timeline:[{date}],profiles:{[date]:[{depth:20,temperature:null,oxygen:170,ph:null}]}});
  });
  store.setState({sourceMode:'live',date:dayA,depth:20,index:{...index,frames}});
  return {store,detail,grid,calls};

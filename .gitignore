@@ -4,10 +4,24 @@ dist/
 .pytest_cache/
 __pycache__/
 *.py[cod]
+*.swp
 .venv/
 data/cmems*/
 data/analysis-cache/
+/data/processed/
+/output/
 config/data-sync.local.json
 .env
 .env.*
 !.env.example
+
+# Internal reports, notes, and session transcripts
+/MIDTERM_P9-P20_GROUNDING_AND_BACKUP.md
+/Sep281056.md
+/codex-session-*.md
+/三篇核心文献整理.md
+/海洋复合极端事件论文精读报告.md
+/海洋复合极端事件论文调研报告.md
+/海洋复合极端是事件分析.md
+/data_processing/**/WEEK7_DATA_ACQUISITION_REPORT.md
+/tests/STARTUP_TESTS.md

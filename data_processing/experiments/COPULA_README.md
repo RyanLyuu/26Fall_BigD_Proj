@@ -4,7 +4,7 @@
 
 ## 运行
 
-在项目根目录或解压后的实验包根目录执行，Python 3.11 及以上。
+在项目根目录执行，Python 3.11 及以上。首次运行前，按[三变量预处理示例](../docs/COMPOUND_DETECTION.md#三变量的近期数据)生成 `data/processed/compound_recent_input.nc`。
 
 ```bash
 python -m venv .venv

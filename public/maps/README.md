@@ -32,17 +32,27 @@ ocean is light gray and land is charcoal. No natural-color or satellite imagery
 is used. These original tiles are retained as source assets; the viewer now uses
 the land-only tiles described below.
 
-`land-relief/` uses the same grayscale elevation texture, with transparent sea
-pixels masked by the detailed Natural Earth coast polygons. The relief layer
-sits above the land mask and event layers and stays visible at every supported
-zoom. Tiles cover zoom levels 0–3; MapLibre enlarges the highest available tiles
-above zoom 3, so zooming preserves texture without adding elevation resolution.
-The vector land mask and coastline remain detailed when inspecting the coast.
-Only lighting and atmosphere styling diminish as the camera moves closer.
+`land-shade-v2.pmtiles` is the active land texture. It uses the public-domain
+[Natural Earth 1:10m shaded relief](https://www.naturalearthdata.com/downloads/10m-raster-data/10m-shaded-relief/)
+from the [high-resolution SR_HR archive](https://naturalearth.s3.amazonaws.com/10m_raster/SR_HR.zip),
+toned to neutral gray with lifted shadows and clearer regional relief, using a
+soft elevation tint from the original `earth-topology.png` texture. The same
+detailed coastline masks out the sea. The archive contains 512 px WebP tiles
+at z0–6; larger zooms
+request finer tiles instead of stretching the old z3 texture. The vector
+coastline remains sharp at maximum zoom. The source is a visual reference,
+not a numerical DEM or a change to the ocean analysis grid.
 
-Rebuild with `python scripts/build-land-relief.py /path/to/earth-topology.png`
-(requires Pillow and NumPy). These tiles are a visual texture, not a numerical
-DEM, and do not change the analysis grid's resolution.
+`land-linework-v1.geojson` adds subtle vector lines from Natural Earth's
+[1:50m rivers](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_50m_rivers_lake_centerlines.geojson)
+and [land boundaries](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_50m_admin_0_boundary_lines_land.geojson).
+Boundaries are for visual context, not authoritative delimitation.
+
+Rebuild both assets with `python scripts/build-shaded-land.py SR_HR.tif earth-topology.png rivers.geojson boundaries.geojson`
+(requires Pillow, NumPy, Shapely 2+, and `pmtiles==3.8.1`). Serve the PMTiles
+archive as a static file supporting HTTP byte ranges (`206 Partial Content`);
+clients transfer only requested tiles. The older `land-relief/` z0–3 tiles are
+retained for older frontend releases and are not requested by the current map.
 
 The visual finish uses the existing MapLibre WebGL renderer, with no additional
 globe framework or remote imagery. `src/lib/globeLighting.ts` intersects camera

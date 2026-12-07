@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import maplibregl from 'maplibre-gl';
+import { Protocol } from 'pmtiles';
 import type { FeatureCollection, LineString } from 'geojson';
 import { AimOutlined, GlobalOutlined, MinusOutlined, PlusOutlined, SelectOutlined } from '@ant-design/icons';
 import { useAnalysisStore } from '../store/useAnalysisStore';
@@ -11,9 +12,13 @@ import type { HitResponse } from '../lib/gridWorkerProtocol';
 import { createGlobeLighting } from '../lib/globeLighting';
 import type { OceanGridCell, OceanGridFrame } from '../types';
 import type { AnalysisMapHandle } from '../lib/agentAnalysisHost';
+import MapCoordinateTicks from './MapCoordinateTicks';
 
 const emptyGeoJSON: FeatureCollection = {type:'FeatureCollection',features:[]};
 import { smoothTiles } from '../lib/smoothTiles';
+const landColor = '#505254';
+// Shared by every map mount; the reader fetches only the viewed raster tiles.
+maplibregl.addProtocol('pmtiles', new Protocol().tile);
 const homeCenter: [number, number] = [95, 20];
 type InteractionMode = 'rotate' | 'select';
 
@@ -52,6 +57,7 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
   const startCenter=useRef(initialCenter).current;
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const [coordinateMap, setCoordinateMap] = useState<maplibregl.Map | null>(null);
   const [mode, setMode] = useState<InteractionMode>(startCenter?'select':'rotate');
   const modeRef = useRef<InteractionMode>(mode);
   const workerRef = useRef<GridWorkerClient | null>(null);
@@ -61,7 +67,6 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
   const surface=useRef<ReturnType<typeof smoothTiles>|null>(null);
   const clearHoverRef = useRef<() => void>(() => {});
   const [mapError, setMapError] = useState(false);
-  const [focusHint, setFocusHint] = useState(false);
   const s = useAnalysisStore();
   const showDepthFraction = s.gridFrame.colorMetric !== 'standardizedThresholdExcess'
     && s.gridFrame.fractionMeaning !== 'horizontalCoverage'
@@ -78,17 +83,18 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
           version: 8,
           projection: { type: 'globe' },
           light: { anchor: 'viewport', position: [1.5, 0, 0] },
+          // Let the card's stage show through the space around the globe.
+          // The atmosphere is rendered separately from the sky background.
           sky: {
-            'sky-color': '#ffffff', 'horizon-color': '#d9e9fc',
-            'sky-horizon-blend': 0.12, 'atmosphere-blend': 1,
+            'sky-color': 'transparent', 'horizon-color': 'transparent', 'atmosphere-blend': 1,
           },
           sources: {
             land: { type: 'geojson', data: `${import.meta.env.BASE_URL}maps/land.geojson`, attribution: 'Natural Earth' },
             'land-detail': { type: 'geojson', data: `${import.meta.env.BASE_URL}maps/land-detail.geojson`, attribution: 'Natural Earth', tolerance: 0.1, maxzoom: 9 },
+            'land-linework': { type: 'geojson', data: `${import.meta.env.BASE_URL}maps/land-linework-v1.geojson`, tolerance: 0.2, maxzoom: 9 },
             relief: {
-              type: 'raster', tileSize: 256, minzoom: 0, maxzoom: 3,
-              tiles: [`${new URL(`${import.meta.env.BASE_URL}maps/land-relief/`, window.location.href)}{z}/{y}/{x}.png`],
-              attribution: 'Earth topography',
+              type: 'raster', tileSize: 512, minzoom: 0, maxzoom: 6,
+              url: `pmtiles://${new URL(`${import.meta.env.BASE_URL}maps/land-shade-v2.pmtiles`, window.location.href)}`,
             },
             grid: { type: 'geojson', data: graticule() },
             cells: { type: 'geojson', data: emptyGeoJSON, maxzoom: 7, buffer: 0, tolerance: 0 },
@@ -119,19 +125,29 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
               'line-color': '#2864df', 'line-width': 1.8, 'line-opacity': 0.95,
             } },
             // Both land masks clip the event surface at the coastline.
-            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': '#303439' } },
+            { id: 'land', type: 'fill', source: 'land', maxzoom: 3, paint: { 'fill-color': landColor } },
             { id: 'detail-land', type: 'fill', source: 'land-detail', minzoom: 3, paint: {
-              'fill-color': '#303439',
+              'fill-color': landColor,
             } },
             // Sea pixels in these tiles are transparent: relief can sit above
             // the land mask without covering ocean events at any zoom level.
             { id: 'terrain-relief', type: 'raster', source: 'relief', paint: {
               'raster-opacity': 1,
               'raster-resampling': 'linear',
-              'raster-fade-duration': 200,
+              'raster-fade-duration': 0,
+            } },
+            { id: 'land-rivers', type: 'line', source: 'land-linework', filter: ['==', ['get', 'kind'], 'river'], paint: {
+              'line-color': '#b6bdbf',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.55, 4, 0.8, 7, 1.1],
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, ['step', ['get', 'rank'], 0.38, 4, 0], 5, 0.44],
+            } },
+            { id: 'land-boundaries', type: 'line', source: 'land-linework', filter: ['==', ['get', 'kind'], 'boundary'], paint: {
+              'line-color': '#aaadaf',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.52, 4, 0.75, 7, 1],
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.4, 7, 0.49],
             } },
             { id: 'detail-coastline', type: 'line', source: 'land-detail', minzoom: 3, paint: {
-              'line-color': '#494d50', 'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.25, 6, 0.7],
+              'line-color': '#55595c', 'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.25, 6, 0.7],
               'line-opacity': 0.8,
             } },
           ],
@@ -152,7 +168,7 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
       return;
     }
     mapRef.current = map;
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+    setCoordinateMap(map);
     const lighting = createGlobeLighting();
     map.once('style.load', () => {
       try {
@@ -169,7 +185,6 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
       map.keyboard.disable();
       map.getCanvas().style.cursor = 'crosshair';
     }
-    setFocusHint(false);
     map.getCanvas().setAttribute('aria-label', modeRef.current === 'rotate'
       ? '海洋事件地球仪，可拖动旋转，使用加减按钮缩放'
       : '海洋事件地球仪，点击事件查看详情，使用加减按钮缩放');
@@ -207,11 +222,10 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
       if(!selected)return;
       if(map.getZoom()<3.5) {
         map.flyTo({center:[cell.longitude,cell.latitude],zoom:3.7,duration:900});
-        setFocusHint(true);return;
+        return;
       }
       clearHover();
       void useAnalysisStore.getState().selectEvent(selected);
-      setFocusHint(false);
     };
     map.on('click',event=>{
       if(modeRef.current!=='select')return;
@@ -372,7 +386,6 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
     workerRef.current?.setMode(next);
     clearHoverRef.current();
     setMode(next);
-    setFocusHint(false);
     const map = mapRef.current;
     if (!map) return;
     map.stop();
@@ -424,7 +437,6 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
 
   function resetView() {
     if (!ref.current) return;
-    setFocusHint(false);
     const map = mapRef.current;
     if (!map) return;
     map.stop();
@@ -445,15 +457,13 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
     <div className="map-body">
       <div className="map-stage">
         <div ref={ref} className="map-canvas"/>
+        <MapCoordinateTicks map={coordinateMap}/>
         {workerError && !mapError && <div className="map-error" role="alert">地图数据计算失败，请刷新页面重试。</div>}
         {mapError && <div className="map-error" role="alert">地球仪暂时无法显示，请使用支持 WebGL 的浏览器。</div>}
-        <div className="map-instructions" aria-live="polite">
-          {mode === 'rotate' ? '拖动旋转地球 · 滚轮缩放' : focusHint ? '已展开事件格点 · 点击查看详情' : '点击格点查看详情 · 滚轮缩放'}
-        </div>
-        <div className="zoom" role="group" aria-label="地球视角控制">
-          <button title="回到地球全景" aria-label="回到地球全景" onClick={resetView}><AimOutlined/></button>
-          <button title="放大" aria-label="放大" onClick={() => mapRef.current?.zoomIn()}><PlusOutlined/></button>
-          <button title="缩小" aria-label="缩小" onClick={() => mapRef.current?.zoomOut()}><MinusOutlined/></button>
+        <div className="map-view-controls" role="group" aria-label="地球视角控制">
+          <button type="button" title="回到地球全景" aria-label="回到地球全景" onClick={resetView}><AimOutlined/></button>
+          <button type="button" title="放大" aria-label="放大" onClick={() => mapRef.current?.zoomIn()}><PlusOutlined/></button>
+          <button type="button" title="缩小" aria-label="缩小" onClick={() => mapRef.current?.zoomOut()}><MinusOutlined/></button>
         </div>
       </div>
       <div className="map-legend" aria-label="事件图层筛选">
@@ -477,10 +487,10 @@ export default function OceanMap({initialCenter,viewportRef}:{initialCenter?:[nu
         </div>
       </div>
     </div>
-    <div className="map-status">
-      <span>当前日期 <b>{s.gridFrame.time ?? s.date}</b></span>
-      <span>{s.gridFrame.source==='demo'?'演示水层':'表层'} <b>{s.gridFrame.source==='demo'?s.gridFrame.depthRange.join('–')+' m':s.gridFrame.time?s.depth+' m':'—'}</b></span>
-      <span>空间格点 <b>{s.gridFrame.resolutionDegrees}°</b></span>
-    </div>
+    <dl className="map-status" aria-label="地球仪数据切片">
+      <div><dt>当前日期</dt><dd>{(s.gridFrame.time ?? s.date) || '—'}</dd></div>
+      <div><dt>{s.gridFrame.source==='demo'?'演示水层':'表层'}</dt><dd>{s.gridFrame.source==='demo'?s.gridFrame.depthRange.join('–')+' m':s.gridFrame.time?s.depth+' m':'—'}</dd></div>
+      <div><dt>空间格点</dt><dd>{s.gridFrame.resolutionDegrees}°</dd></div>
+    </dl>
   </section>;
 }

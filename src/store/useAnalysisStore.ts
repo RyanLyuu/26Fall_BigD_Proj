@@ -16,9 +16,10 @@ import { timelineDepths, timelineAtDepth } from '../lib/eventTimeline';
 interface State {
   chartType:'time'|'depth'; setChartType:(chartType:State['chartType'])=>void;
   timelineDepth:number|null; timelineDepths:number[]; setTimelineDepth:(depth:number)=>void;
+  profileDate:string|null; profileDates:string[]; setProfileDate:(date:string)=>void;
   gridFrame:OceanGridFrame; baseGridFrame:OceanGridFrame; variable:string; dataProduct:string; date:string; depth:number;
   eventType:string; selectedLayers:EventCombination[]; currentEvent:OceanEvent|null; events:OceanEvent[]; frameEvents:OceanEvent[];
-  profileDate:string|null; profileDepth:number|null; detailError:string|null; timeline:TimelinePoint[]; profiles:DepthPoint[]; eventData:EventData|null;
+  profileDepth:number|null; detailError:string|null; timeline:TimelinePoint[]; profiles:DepthPoint[]; eventData:EventData|null;
   isRunning:boolean; detailLoading:boolean; retryFrame:boolean; error:string|null; notice:string; backgroundNotice:string|null;
   sourceMode:'connecting'|'live'|'demo'|'unavailable'; timeMode:'recent'|'historical'; index:CacheIndex|null;
   set:(patch:Partial<Pick<State,'date'|'timeMode'|'variable'|'eventType'>>)=>void; refresh:()=>Promise<void>; runAnalysis:()=>Promise<void>;
@@ -33,7 +34,7 @@ let detailController:AbortController|undefined;
 const slices=createSliceLoader();
 let snapshotTimer:ReturnType<typeof setTimeout>|undefined;
 let idleTimer:ReturnType<typeof setTimeout>|undefined, previousSlice:CacheFrame|undefined;
-const emptyDetail={timelineDepth:null,timelineDepths:[],currentEvent:null,eventData:null,timeline:[],profiles:[],profileDate:null,profileDepth:null,detailError:null,detailLoading:false};
+const emptyDetail={timelineDepth:null,timelineDepths:[],currentEvent:null,eventData:null,timeline:[],profiles:[],profileDate:null,profileDates:[],profileDepth:null,detailError:null,detailLoading:false};
 function stopDetail(){++detailSequence;detailController?.abort();}
 export function visibleLayers(s:Pick<State,'variable'|'eventType'|'selectedLayers'>):EventCombination[] {
   const variable=({温度:'thetao',溶解氧:'o2',pH:'ph'} as Record<string,string>)[s.variable];
@@ -46,8 +47,8 @@ export function visibleLayers(s:Pick<State,'variable'|'eventType'|'selectedLayer
 export const useAnalysisStore=create<State>((set,get)=>({
   chartType:'time',setChartType:chartType=>set({chartType}),
   gridFrame:emptyFrame(),baseGridFrame:emptyFrame(),variable:'全部变量',dataProduct:'CMEMS分析预报BGC',date:'',depth:1,
-  eventType:'全部事件',selectedLayers:eventLayers.map(layer=>layer.key),currentEvent:null,events:[],frameEvents:[],timeline:[],profiles:[],eventData:null,
-  timelineDepth:null,timelineDepths:[],profileDate:null,profileDepth:null,detailError:null,isRunning:false,detailLoading:false,retryFrame:false,error:null,backgroundNotice:null,notice:'正在连接服务器分析缓存…',sourceMode:'connecting',timeMode:'recent',index:null,
+  ...emptyDetail,eventType:'全部事件',selectedLayers:eventLayers.map(layer=>layer.key),events:[],frameEvents:[],
+  isRunning:false,retryFrame:false,error:null,backgroundNotice:null,notice:'正在连接服务器分析缓存…',sourceMode:'connecting',timeMode:'recent',index:null,
   set:selection=>{
     const patch=Object.fromEntries(Object.entries(selection).filter(([key])=>['date','timeMode','variable','eventType'].includes(key)));
     if(Object.entries(patch).every(([k,v])=>get()[k as keyof State]===v))return;
@@ -71,6 +72,11 @@ export const useAnalysisStore=create<State>((set,get)=>({
     const s=get();
     if(!s.eventData||s.profileDepth===null||s.timelineDepth===depth||!s.timelineDepths.includes(depth))return;
     set({timelineDepth:depth,timeline:timelineAtDepth(s.eventData,depth,s.profileDepth)});
+  },
+  setProfileDate:date=>{
+    const s=get();
+    if(!s.eventData||s.profileDate===date||!s.profileDates.includes(date))return;
+    set({profileDate:date,profiles:s.eventData.profiles[date]});
   },
   setSelectedLayers:layers=>{
     const selectedLayers=eventLayers.map(layer=>layer.key).filter(key=>layers.includes(key));
@@ -223,32 +229,35 @@ export const useAnalysisStore=create<State>((set,get)=>({
     if(state.currentEvent?.eventId===event.eventId && state.currentEvent.detailUrl===event.detailUrl){
       if(state.detailLoading && state.profileDate===date)return;
       if(state.eventData){
-        const profile=state.eventData.profiles[date];
-        if(profile?.length && state.profileDate!==date)set({profileDate:date,profiles:profile});
+        state.setProfileDate(date);
         return;
       }
     }
     const token=++detailSequence;
     detailController?.abort();detailController=new AbortController();
     set({...emptyDetail,currentEvent:event,profileDate:date,profileDepth:event.representativeDepth??state.depth,detailLoading:true});
-    if(get().sourceMode==='demo') {set({timeline:demoTimeline,profiles:demoDepth,detailLoading:false});return;}
-    if(!event.detailUrl) {set({detailLoading:false});return;}
+    if(get().sourceMode==='demo') {set({timeline:demoTimeline,profiles:demoDepth,profileDates:[date],detailLoading:false});return;}
+    if(!event.detailUrl) {set({profileDate:null,detailLoading:false});return;}
     try {
       const data=await getEventDetail(event.detailUrl,detailController.signal);
       if(token!==detailSequence)return;
-      const profileDate=data.profiles[date]?.length?date:Object.keys(data.profiles).sort().find(d=>d>=event.startTime&&d<=event.endTime&&data.profiles[d]?.length)??date;
+      const profileDates=Object.keys(data.profiles).filter(day=>data.profiles[day].some(point=>
+        Number.isFinite(point.depth)&&[point.temperature,point.oxygen,point.ph].some(Number.isFinite)
+      )).sort();
+      const profileDate=profileDates.includes(date)?date:profileDates.find(d=>d>=event.startTime&&d<=event.endTime)??profileDates[0]??null;
       const representative=data.representativeDepth??event.representativeDepth??state.depth;
       const depths=timelineDepths(data,representative);
       const depth=depths.includes(state.depth)?state.depth:depths[0]??null;
       set({eventData:data,timelineDepths:depths,timelineDepth:depth,profileDepth:representative,
-        timeline:depth===null?[]:timelineAtDepth(data,depth,representative),profileDate,profiles:data.profiles[profileDate]??[],detailLoading:false});
+        timeline:depth===null?[]:timelineAtDepth(data,depth,representative),
+        profileDate,profileDates,profiles:profileDate===null?[]:data.profiles[profileDate],detailLoading:false});
     } catch(error) {
-      if(token===detailSequence)set({detailLoading:false,detailError:(error as Error).message});
+      if(token===detailSequence)set({profileDate:null,detailLoading:false,detailError:(error as Error).message});
     }
   },
   useDemo:()=>{
     ++selectionEpoch;++sequence; ++detailSequence;clearTimeout(idleTimer);clearTimeout(snapshotTimer);slices.cancel();previousSlice=undefined;detailController?.abort();
     set({sourceMode:'demo',gridFrame:demoGrid(),baseGridFrame:demoGrid(),events:demoEvents as OceanEvent[],frameEvents:demoEvents as OceanEvent[],selectedLayers:eventLayers.map(layer=>layer.key),currentEvent:demoEvents[0] as OceanEvent,
-      date:'2024-08-13',depth:20,timelineDepth:null,timelineDepths:[],profileDate:'2024-08-13',profileDepth:20,detailError:null,timeline:demoTimeline,profiles:demoDepth,eventData:null,detailLoading:false,isRunning:false,retryFrame:false,error:null,backgroundNotice:null,notice:'合成演示数据，不代表实际海况'});
+      date:'2024-08-13',depth:20,timelineDepth:null,timelineDepths:[],profileDate:'2024-08-13',profileDates:['2024-08-13'],profileDepth:20,detailError:null,timeline:demoTimeline,profiles:demoDepth,eventData:null,detailLoading:false,isRunning:false,retryFrame:false,error:null,backgroundNotice:null,notice:'合成演示数据，不代表实际海况'});
   },
 }));

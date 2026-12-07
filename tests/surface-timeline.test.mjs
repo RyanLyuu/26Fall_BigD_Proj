@@ -29,3 +29,29 @@ test('changing chart depth uses measured profiles locally, leaves gaps and never
  assert.equal(after.depth,1);assert.equal(after.timeline[0].thresholds[0],26);assert.equal(count,1);
  after.setTimelineDepth(999);assert.equal(store.getState().timelineDepth,20);
 });
+
+test('changing profile date reads only the selected event detail and leaves the map and timeline in place',async t=>{
+ const {useAnalysisStore:store}=await freshModule('src/store/useAnalysisStore.ts');
+ const [first,missing,last]=['2001-01-01','2001-02-01','2001-03-01'];
+ const event={eventId:'a',detailUrl:'/a',representativeDepth:20,startTime:first,endTime:last};
+ const point=(temperature)=>({depth:20,temperature,oxygen:null,ph:null});
+ const data={...event,timeline:[{date:first,temperature:25,oxygen:null,ph:null}],profiles:{
+   [last]:[point(28)],[missing]:[point(null)],[first]:[point(25)],
+ }};
+ let count=0;fakeFetch(t,async()=>{count++;return json(data)});
+ store.setState({depth:20,date:first,sourceMode:'live'});
+ await store.getState().selectEvent(event);
+ const before=store.getState();
+ assert.deepEqual(before.profileDates,[first,last]);
+ before.setProfileDate(last);
+ const after=store.getState();
+ assert.equal(after.profileDate,last);
+ assert.deepEqual(after.profiles,[point(28)]);
+ assert.equal(after.gridFrame,before.gridFrame);
+ assert.equal(after.date,first);
+ assert.equal(after.timeline,before.timeline);
+ assert.equal(after.timelineDepth,before.timelineDepth);
+ after.setProfileDate(missing);
+ assert.equal(store.getState().profileDate,last);
+ assert.equal(count,1);
+});

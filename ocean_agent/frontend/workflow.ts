@@ -37,6 +37,18 @@ export class FrontendAcknowledgmentError extends Error {
   }
 }
 
+/** Distinguish HTTP errors from a lost connection or an invalid API response. */
+export class AgentTransportError extends Error {
+  constructor(
+    readonly kind: 'http' | 'network' | 'invalid-response',
+    readonly status?: number,
+    readonly cause?: unknown,
+  ) {
+    super(kind === 'http' ? `Agent returned HTTP ${status}.` : `Agent transport: ${kind}.`);
+    this.name = 'AgentTransportError';
+  }
+}
+
 /** Creates a transport for the agent endpoints. Defaults to the browser's origin. */
 export function createAgentTransport(
   options: { baseUrl?: string; fetcher?: typeof fetch } = {},
@@ -45,30 +57,41 @@ export function createAgentTransport(
   const fetcher = options.fetcher ?? ((input, init) => fetch(input, init));
 
   async function post(path: string, request: ChatRequest | FrontendResultRequest, signal?: AbortSignal) {
-    const response = await fetcher(`${baseUrl}/api/agent/${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
-      signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Agent endpoint ${path} returned HTTP ${response.status}.`);
+    let response: Response;
+    try {
+      response = await fetcher(`${baseUrl}/api/agent/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+        signal,
+      });
+    } catch (cause) {
+      signal?.throwIfAborted();
+      throw new AgentTransportError('network', undefined, cause);
     }
-    return parseAgentStep(await response.json());
+    if (!response.ok) {
+      throw new AgentTransportError('http', response.status);
+    }
+    try {
+      return parseAgentStep(await response.json());
+    } catch (cause) {
+      signal?.throwIfAborted();
+      throw new AgentTransportError('invalid-response', response.status, cause);
+    }
   }
 
   return {
     async chat(request, signal) {
       const step = await post('chat', request, signal);
       if (request.session_id && request.session_id !== step.session_id) {
-        throw new Error('Agent returned a different session ID.');
+        throw new AgentTransportError('invalid-response');
       }
       return step;
     },
     async completeFrontendAction(request) {
       const step = await post('frontend-result', request);
       if (step.kind !== 'final' || step.session_id !== request.session_id) {
-        throw new Error('Agent did not return the final answer for this session.');
+        throw new AgentTransportError('invalid-response');
       }
       return step;
     },

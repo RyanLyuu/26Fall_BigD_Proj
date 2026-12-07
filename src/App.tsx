@@ -1,4 +1,4 @@
-import { Button, Modal } from 'antd';
+import { Button } from 'antd';
 import { DownloadOutlined, RobotOutlined, CheckCircleFilled, ExclamationCircleOutlined } from '@ant-design/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -6,7 +6,7 @@ import { useAnalysisStore } from './store/useAnalysisStore';
 import OceanMap from './components/OceanMap';
 import EventSummary from './components/EventSummary';
 import AnalysisTabs from './components/AnalysisTabs';
-import AIAssistantDrawer from './components/AIAssistantDrawer';
+import AIAssistantWindow, { assistantWindowId } from './components/AIAssistantWindow';
 import EventList from './components/EventList';
 import { eventFocusCenter } from './lib/eventSelection';
 import { createAnalysisHost, type AnalysisMapHandle } from './lib/agentAnalysisHost';
@@ -14,6 +14,7 @@ import type { OceanEvent } from './types';
 import SelectionBar from './components/SelectionBar';
 export default function App() {
   const [aiOpen, setAiOpen] = useState(false);
+  const aiLauncherRef = useRef<HTMLButtonElement>(null);
   const s = useAnalysisStore();
   const [showEvents,setShowEvents]=useState(()=>window.location.hash==='#events');
   const [focusEvent,setFocusEvent]=useState<{eventId:string;center:OceanEvent['coordinates']}|null>(null);
@@ -55,6 +56,10 @@ export default function App() {
     const blob=new Blob([JSON.stringify({revision:s.index?.revision,source:s.sourceMode,date:s.date,depth:s.depth,timelineDepth:s.timelineDepth,profileDate:s.profileDate,profileDepth:s.profileDepth,event:s.eventData??s.currentEvent,timeline:s.timeline,profile:s.profiles,limitations:s.index?.limitations},null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=`ocean-analysis-${s.date}.json`;anchor.click();URL.revokeObjectURL(url);
   }
+  const statusTone=s.isRunning||s.sourceMode==='connecting'?'loading':s.error?'error':s.sourceMode==='demo'?'demo':'ready';
+  const statusText=statusTone==='loading'?(s.isRunning?'读取结果中':'连接数据中')
+    :statusTone==='error'?(s.gridFrame.time?'保留上次缓存':'数据连接失败')
+    :statusTone==='demo'?'演示模式':'服务器结果缓存';
 
   return <div className="app-shell">
     <header className="topbar">
@@ -62,12 +67,20 @@ export default function App() {
       <nav className="top-nav" aria-label="主导航">
         <a href="#analysis" className={!showEvents?'active':undefined} aria-current={!showEvents?'page':undefined}>数据分析</a>
         <a href="#events" className={showEvents?'active':undefined} aria-current={showEvents?'page':undefined}>事件列表</a>
-        <button type="button" onClick={()=>Modal.info({title:'数据与算法说明',width:620,content:<div>{(s.index?.limitations??['尚未连接服务器分析缓存']).map(text=><p key={text}>{text}</p>)}<p>温度单位 °C；溶解氧 mmol/m³；pH 无量纲。数据为 CMEMS 模式产品，不是实时观测。前端每 30 秒检查缓存版本。</p></div>})}>数据说明</button>
       </nav>
       <div className="top-actions">
-        <span className={`data-status${s.error?' has-error':''}`} title={s.error??undefined}>{s.isRunning||s.sourceMode==='connecting' ? <><span className="loading-dot"/> {s.isRunning?'读取结果中':'连接数据中'}</> : s.error ? <><ExclamationCircleOutlined/> {s.gridFrame.time?'保留上次缓存':'数据连接失败'}</> : <><CheckCircleFilled/> {s.sourceMode==='demo'?'演示模式':'服务器结果缓存'}</>}</span>
-        <Button type="text" icon={<RobotOutlined/>} onClick={() => setAiOpen(true)}>AI 研究助手</Button>
-        <Button icon={<DownloadOutlined/>} disabled={!s.currentEvent||s.detailLoading||s.isRunning} onClick={exportResult}>导出</Button>
+        <span className="data-status" data-tone={statusTone} title={s.error??undefined} role="status">
+          {statusTone==='loading'?<span className="loading-dot" aria-hidden="true"/>
+            :statusTone==='error'?<ExclamationCircleOutlined aria-hidden="true"/>:<CheckCircleFilled aria-hidden="true"/>}
+          {statusText}
+        </span>
+        <button type="button" className="agent-launcher" ref={aiLauncherRef} title="AI 研究助手"
+          aria-label="AI 研究助手" aria-haspopup="dialog" aria-expanded={aiOpen}
+          aria-controls={aiOpen ? assistantWindowId : undefined} onClick={() => setAiOpen(open => !open)}>
+          <RobotOutlined aria-hidden="true"/><span className="agent-launcher-label">AI 研究助手</span>
+        </button>
+        <Button type="text" className="export-action" icon={<DownloadOutlined/>} aria-label="导出" title="导出"
+          disabled={!s.currentEvent||s.detailLoading||s.isRunning} onClick={exportResult}><span className="export-label">导出</span></Button>
       </div>
     </header>
     <main className="page">
@@ -81,6 +94,9 @@ export default function App() {
       </section>}
     </main>
     <footer><span>海洋复合极端事件智能分析系统</span><span>{s.sourceMode==='demo'?'合成演示数据':`缓存发布时间 ${s.index?.generatedAt?new Date(s.index.generatedAt).toLocaleString():'尚未发布'}`} · v0.3.0</span></footer>
-    <AIAssistantDrawer open={aiOpen} onClose={() => setAiOpen(false)} host={agentHost}/>
+    <AIAssistantWindow open={aiOpen} onClose={() => {
+      setAiOpen(false);
+      aiLauncherRef.current?.focus({ preventScroll: true });
+    }} host={agentHost}/>
   </div>;
 }

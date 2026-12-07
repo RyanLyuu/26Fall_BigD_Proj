@@ -169,6 +169,28 @@ test('6: a hit for an earlier frame cannot update hover after date/depth changes
   assert.equal(hovers.length,count+1);
 });
 
+test('opening the globe with an event selected draws its outline once the first frame is ready',async t=>{
+  const {createGridWorkerClient}=await requirePlannedModule('src/lib/gridWorkerClient.ts');
+  const worker=new Transport(),outlines=[];
+  const syncSelection=()=>{
+    client.clearBoundary('selection');
+    client.boundary('oxygen','selection');
+  };
+  const client=createGridWorkerClient(worker,{
+    onFrame:syncSelection,onHover(){},onError:error=>assert.fail(error),onBoundary:message=>outlines.push(message),
+  });
+  t.after(()=>client.dispose());
+  client.setMode('select');
+  syncSelection(); // The event list has already set the selection when the globe mounts.
+  const jobId=client.prepare(frame());
+  worker.reply({type:'prepared',jobId,geojson:empty});
+  assert.deepEqual(worker.messages.map(message=>[message.type,message.jobId]),[['prepare',jobId],['boundary',jobId]]);
+  const {requestId,eventId,channel}=worker.messages.at(-1);
+  assert.equal(eventId,'oxygen');
+  worker.reply({type:'boundary',jobId,requestId,channel,geojson:empty});
+  assert.equal(outlines.length,1);
+});
+
 test('6: selected boundary replies become invalid immediately when rotation is enabled',async()=>{
   const {createGridWorkerClient}=await requirePlannedModule('src/lib/gridWorkerClient.ts');
   const worker=new Transport(),outlines=[];

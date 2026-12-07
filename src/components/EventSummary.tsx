@@ -1,12 +1,12 @@
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {AppstoreOutlined} from '@ant-design/icons';
 import {eventDepthsOnDate} from '../lib/eventDepths';
+import {chartColors} from '../lib/chartColors';
 import {rawVolumePublished} from '../lib/rawVolume';
 import type {CacheIndex,CacheFrame,OceanEvent} from '../types';
 import { Button, Empty, Skeleton } from 'antd';
 import { useAnalysisStore } from '../store/useAnalysisStore';
 const RawVolumeViewer=lazy(()=>import('./RawVolumeViewer'));
-const metric=(value:number|null,unit='')=>value===null?'暂无数据':`${value.toLocaleString()} ${unit}`;
 function MissingDepth({index,mode,date,depth,event}:{index:CacheIndex;mode:CacheFrame['mode'];date:string;depth:number;event:OceanEvent}){
   const [state,setState]=useState<'idle'|'busy'|'error'|number[]|null>('idle');
   const request=useRef<AbortController|null>(null);
@@ -38,6 +38,7 @@ export default function EventSummary(){
       {!loading&&s.error&&<Button size="small" onClick={()=>void s.refresh()}>重新连接</Button>}
     </section>;
   }
+  const monthly=e.timeScale==='monthly';
   return <section className="event-summary card"><div className="summary-heading"><h2>{e.type}</h2>
     {s.sourceMode==='live'&&e.detailUrl&&<Button size="small" type="text" className="volume-entry" icon={<AppstoreOutlined/>}
       onClick={()=>setInspect({event:e,date:s.gridFrame.time??s.date})}>三维格点</Button>}</div>
@@ -45,13 +46,31 @@ export default function EventSummary(){
     {!s.isRunning&&!s.retryFrame&&s.sourceMode==='live'&&s.index&&s.gridFrame.time===s.date&&!s.events.some(item=>item.eventId===e.eventId)&&
       <MissingDepth key={JSON.stringify([s.index.revision,e.detailUrl,e.eventId,s.timeMode,s.date,s.depth])} index={s.index} mode={s.timeMode} date={s.date} depth={s.depth} event={e}/>}
     <div className="summary-grid">
-    <Metric label="事件整体时段" value={`${e.startTime} 至 ${e.endTime}`}/>
-    <Metric label="持续切片" value={e.timeScale==='monthly'?`${e.durationSteps} 个月（非日精度）`:`${e.durationDays} 天`}/>
-    <Metric label="全时段深度范围" value={`${e.depthRange[0]}–${e.depthRange[1]} m`}/>
-    <Metric label="最大影响面积" value={metric(e.areaKm2,'km²')}/>
-    <Metric label="温度峰值" value={metric(e.temperaturePeak,'°C')} tone="hot"/>
-    <Metric label="最低溶解氧" value={metric(e.oxygenMinimum,s.sourceMode==='demo'?'μmol/kg':'mmol/m³')} tone="oxygen"/>
-    <Metric label="最低 pH" value={metric(e.phMinimum)} tone="acid"/>
-  </div></section>;
+      <Metric label="事件整体时段" value={`${e.startTime} 至 ${e.endTime}`} variant="period"/>
+      <Metric label="持续切片" value={monthly?e.durationSteps:e.durationDays} unit={monthly?'个月':'天'} note={monthly?'（非日精度）':undefined}/>
+      <Metric label="全时段深度范围" value={`${e.depthRange[0]}–${e.depthRange[1]}`} unit="m"/>
+      <Metric label="最大影响面积" value={e.areaKm2} unit="km²" variant="area"/>
+      <Metric label="温度峰值" value={e.temperaturePeak} unit="°C" color={chartColors.temperature}/>
+      <Metric label="最低溶解氧" value={e.oxygenMinimum} unit={s.sourceMode==='demo'?'μmol/kg':'mmol/m³'} color={chartColors.oxygen}/>
+      <Metric label="最低 pH" value={e.phMinimum} color={chartColors.ph}/>
+    </div>
+  </section>;
 }
-function Metric({label,value,tone}:{label:string;value:string;tone?:string}){return <div className="summary-metric"><span>{label}</span><strong className={tone||''}>{value}</strong></div>;}
+function Metric({label,value,unit,note,color,variant}:{
+  label:string;value:string|number|null|undefined;unit?:string;note?:string;color?:string;variant?:'period'|'area';
+}){
+  const text=typeof value==='number'?(Number.isFinite(value)?value.toLocaleString():null):value;
+  return <div className={`summary-metric${variant?` summary-metric-${variant}`:''}`}>
+    <span className="summary-label">
+      {color&&<i className="summary-dot" style={{backgroundColor:color}} aria-hidden="true"/>}
+      {label}
+    </span>
+    <div className="summary-reading">
+      {text==null?<span className="summary-missing">暂无数据</span>:<>
+        <strong className="summary-value">{text}</strong>
+        {unit&&<> <span className="summary-unit">{unit}</span></>}
+        {note&&<> <span className="summary-note">{note}</span></>}
+      </>}
+    </div>
+  </div>;
+}

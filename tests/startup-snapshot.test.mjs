@@ -5,7 +5,7 @@ import {index} from './helpers/startup.mjs';
 
 // Proposed port: createSnapshotCache(storage).save(snapshot) / load().
 // storage.get/set are async structured-clone operations; one snapshot is one atomic record.
-// This is NOT an IndexedDB browser integration test (see STARTUP_TESTS.md).
+// This exercises the cache independently of browser IndexedDB.
 const snapshot = () => ({schema:1,index:structuredClone(index),date:'2026-10-02',depth:20,timeMode:'recent',
   frame:{source:'analysis',time:'2026-10-02',resolutionDegrees:.25,depthRange:[19.5,20.5],
     cells:[{longitude:120.125,latitude:25.125,combination:'o2',eventIds:['oxygen'],affectedFraction:1,valid:true}]},

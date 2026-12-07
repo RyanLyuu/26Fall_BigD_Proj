@@ -9,7 +9,9 @@ interface Callbacks {
   onBoundary?:(message:Extract<GridResponse,{type:'boundary'}>)=>void;
 }
 export function createGridWorkerClient(worker:Port,callbacks:Callbacks) {
-  let disposed=false,mode:'rotate'|'select'='rotate',job=0,ready=0,id=0;
+  let disposed=false,mode:'rotate'|'select'='rotate',job=0,id=0;
+  // A globe opened from the event list can request a boundary before the first prepare.
+  let readyJob:number|undefined;
   let preparing:Extract<GridRequest,{type:'prepare'}>|undefined,pendingFrame:typeof preparing;
   type Work=Exclude<GridRequest,{type:'prepare'}>;
   const flights=new Map<string,Work>(),pending=new Map<string,Work>(),latest=new Map<string,number>();
@@ -32,7 +34,7 @@ export function createGridWorkerClient(worker:Port,callbacks:Callbacks) {
     if(message.type==='prepared') {
       if(message.jobId!==preparing?.jobId)return;
       preparing=undefined;
-      if(message.jobId===job){ready=job;callbacks.onFrame(message);}
+      if(message.jobId===job){readyJob=job;callbacks.onFrame(message);}
       if(pendingFrame){preparing=pendingFrame;pendingFrame=undefined;send(preparing);}
       return;
     }
@@ -54,21 +56,21 @@ export function createGridWorkerClient(worker:Port,callbacks:Callbacks) {
   return {
     prepare(frame:OceanGridFrame){
       if(disposed)return job;
-      ++job;ready=0;clearInteractions();
+      ++job;readyJob=undefined;clearInteractions();
       // The worker processes queued messages in order; old work can finish but cannot publish.
       const request:Extract<GridRequest,{type:'prepare'}>={type:'prepare',jobId:job,frame};
       if(preparing)pendingFrame=request;else{preparing=request;send(request);}return job;
     },
     hover(longitude:number,latitude:number,layers:EventCombination[]) {
-      if(disposed||mode!=='select'||ready!==job)return;
+      if(disposed||mode!=='select'||readyJob!==job)return;
       schedule('hover',{type:'hit',jobId:job,requestId:++id,longitude,latitude,layers,channel:'hover'});
     },
     click(longitude:number,latitude:number,layers:EventCombination[],points:[number,number][]=[]){
-      if(disposed||mode!=='select'||ready!==job)return;
+      if(disposed||mode!=='select'||readyJob!==job)return;
       schedule('click',{type:'hit',jobId:job,requestId:++id,longitude,latitude,layers,points,channel:'click'});
     },
     boundary(eventId:string,channel:'hover'|'selection') {
-      if(disposed||mode!=='select'||ready!==job)return;
+      if(disposed||mode!=='select'||readyJob!==job)return;
       schedule(`boundary-${channel}`,{type:'boundary',jobId:job,requestId:++id,eventId,channel});
     },
     clearBoundary(channel:'hover'|'selection'){invalidate(`boundary-${channel}`);},

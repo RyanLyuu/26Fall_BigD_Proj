@@ -19,7 +19,7 @@ data_processing/
 │   └── time_axis.py
 ├── examples/          # 明确标记为模拟数据的可运行示例
 │   └── demo_evolution.py
-├── docs/              # 使用说明、数据问题和实验报告
+├── docs/              # 使用说明、数据处理方法和验证方式
 ├── requirements.txt
 └── requirements-sync.txt
 ```
@@ -69,6 +69,8 @@ data_processing/
 ```bash
 pip install xarray numpy scipy h5netcdf
 ```
+
+`data/samples/` 提供来自 Copernicus Marine Service 的小区域原始样例。`data/processed/` 下的结果由各示例命令在本地生成。
 
 然后运行：
 

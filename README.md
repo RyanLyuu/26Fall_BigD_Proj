@@ -1,4 +1,8 @@
-To initialyze: npm run dev
+# 海洋复合极端事件分析
+
+首次运行先执行 `npm ci`，然后运行 `npm run dev` 启动开发网页。分析数据和 AI 研究助手默认使用线上服务；发送问题会消耗线上模型额度。
+若要调试 Agent 后端，按 [Agent 启动说明](ocean_agent/README.md#本地启动与验证) 启动本地服务，
+再运行 `npm run dev:local-agent`，将助手请求转发到 `127.0.0.1:8010`。
 
 ## 数据拉取与每日更新
 
